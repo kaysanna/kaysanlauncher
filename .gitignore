@@ -13,3 +13,4 @@ vite.config.ts.timestamp-*
 .claude/
 *.key
 !*.key.pub
+/publish/

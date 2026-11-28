@@ -3,6 +3,7 @@ mod games;
 mod git;
 mod prereqs;
 mod procs;
+mod selfupdate;
 
 use config::Config;
 use games::GameDef;
@@ -639,14 +640,39 @@ fn validate_client(game: String, path: String) -> Result<bool, String> {
     Ok(client_ok(g, Some(path.trim().trim_matches('"'))))
 }
 
+static UPDATER: std::sync::LazyLock<selfupdate::Updater> = std::sync::LazyLock::new(selfupdate::Updater::new);
+
+pub fn apply_update_from_args(args: &[String]) -> bool {
+    selfupdate::apply_from_args(args)
+}
+
+#[tauri::command]
+fn self_update_status() -> selfupdate::UpdateStatus {
+    UPDATER.status()
+}
+
+#[tauri::command]
+fn self_update_check(app: AppHandle) {
+    UPDATER.check(app);
+}
+
+#[tauri::command]
+fn self_update_restart(app: AppHandle, st: State<'_, Shared>) -> Result<(), String> {
+    if !st.busy.lock().unwrap().is_empty() {
+        return Err("Wait for the running task to finish first.".into());
+    }
+    UPDATER.restart_now(&app)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    selfupdate::cleanup_stages();
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
         .setup(|app| {
+            // One update check per launch, like AzureCTL.
+            UPDATER.check(app.handle().clone());
             let config_path = app.path().app_config_dir()?.join("config.json");
             let local = app.path().app_local_data_dir()?;
             let state = AppState {
@@ -668,8 +694,17 @@ pub fn run() {
             save_settings,
             get_prereqs,
             install_prereq,
-            validate_client
+            validate_client,
+            self_update_status,
+            self_update_check,
+            self_update_restart
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Kaysan Launcher");
+        .build(tauri::generate_context!())
+        .expect("error while starting Kaysan Launcher")
+        .run(|_app, event| {
+            // A downloaded update installs after the launcher closes.
+            if let tauri::RunEvent::Exit = event {
+                UPDATER.on_exit();
+            }
+        });
 }

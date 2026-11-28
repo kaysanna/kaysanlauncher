@@ -6,9 +6,8 @@
   import { openPath } from '@tauri-apps/plugin-opener';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { glass } from '$lib/glass';
-  import { api, type Overview, type GameStatus, type Prereq, type Action } from '$lib/api';
+  import { api, type Overview, type GameStatus, type Prereq, type Action, type UpdateStatus } from '$lib/api';
   import { inTauri } from '$lib/mock';
-  import { checkAndDownload, installAndRestart, type UpdateState } from '$lib/updater';
 
   type View = 'game' | 'setup' | 'settings';
   type Toast = { id: number; kind: 'ok' | 'error' | 'info'; text: string };
@@ -28,8 +27,10 @@
   let rememberChoice = $state(false);
   let showLog = $state(false);
   let logEl = $state<HTMLElement | null>(null);
-  let upd = $state<UpdateState>({ phase: 'idle', version: null, notes: null, progress: 0, error: null });
-  const setUpd = (s: Partial<UpdateState>) => (upd = { ...upd, ...s });
+  let upd = $state<UpdateStatus>({ phase: 'idle', text: '', version: null, progress: 0 });
+  async function restartForUpdate() {
+    try { await api.updateRestart(); } catch (e) { toast('error', String(e)); }
+  }
   let anyBusy = $derived(!!ov && (ov.games.some((g) => g.busy || g.running) || !!ov.setupBusy));
   let silent = new Set<string>(); // background update checks that shouldn't toast
   let toastId = 0;
@@ -218,12 +219,10 @@
       .then((u) => unsub.push(u));
 
     refresh().then(backgroundChecks);
-    // Launcher self-update: at startup an available update installs immediately if
-    // nothing is running; later checks only download and offer a restart.
-    checkAndDownload(setUpd).then((ready) => {
-      if (ready && !anyBusy) installAndRestart(setUpd);
-    });
-    const selfCheck = setInterval(() => checkAndDownload(setUpd), 60 * 60 * 1000);
+    // Launcher self-update (checked once per launch by the backend, like AzureCTL).
+    // A downloaded update installs when the launcher closes, or now via Restart.
+    api.onUpdate((s) => (upd = s)).then((u) => unsub.push(u));
+    api.updateStatus().then((s) => (upd = s)).catch(() => {});
     refreshPrereqs().then(() => {
       if (prereqs.some((p) => p.required && !p.ok)) view = 'setup';
     });
@@ -232,7 +231,6 @@
     return () => {
       clearInterval(poll);
       clearInterval(checks);
-      clearInterval(selfCheck);
       unsub.forEach((u) => u());
     };
   });
@@ -251,20 +249,18 @@
     </div>
     <div class="title-right">
     {#if upd.phase === 'downloading'}
-      <span class="update-pill liquid-glass-chip" title="Downloading launcher {upd.version}">
-        <span class="spinner"></span> Downloading update {Math.round(upd.progress * 100)}%
-      </span>
+      <span class="update-pill liquid-glass-chip"><span class="spinner"></span> {upd.text}</span>
     {:else if upd.phase === 'ready'}
       <button
         class="update-pill liquid-glass-chip ready"
-        title={upd.notes ?? ''}
+        title="{upd.version} installs when you close the launcher, or restart now."
         disabled={anyBusy}
-        onclick={() => installAndRestart(setUpd)}
+        onclick={restartForUpdate}
       >
-        {anyBusy ? `Update ${upd.version} ready · finish first` : `Restart to update to ${upd.version}`}
+        {anyBusy ? `Update ${upd.version} downloaded · installs when you close` : upd.text}
       </button>
-    {:else if upd.phase === 'error'}
-      <button class="update-pill liquid-glass-chip" title={upd.error ?? ''} onclick={() => installAndRestart(setUpd)}>Update failed · retry</button>
+    {:else if upd.phase === 'failed'}
+      <button class="update-pill liquid-glass-chip" title="Details are in %LOCALAPPDATA%\KaysanLauncher\update-error.txt" onclick={() => api.updateCheck()}>{upd.text}</button>
     {/if}
     <div class="win-controls">
       <button class="win-btn" aria-label="Minimize" onclick={() => win?.minimize()}>
@@ -284,7 +280,7 @@
     <div class="liquid-glass-scrim updating" role="alert">
       <div class="modal liquid-glass liquid-glass--modal" use:glass>
         <h2><span class="spinner"></span> Updating Kaysan Launcher</h2>
-        <p>Installing version {upd.version}. The launcher restarts by itself in a moment.</p>
+        <p>Installing {upd.version}. The launcher restarts by itself in a moment.</p>
       </div>
     </div>
   {/if}

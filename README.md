@@ -9,7 +9,7 @@ It downloads each server, pulls updates from GitLab, rebuilds when something cha
 
 ## For players
 
-1. Download `Kaysan Launcher_x.y.z_x64-setup.exe` from [Releases](../../releases/latest) and run it.
+1. Download `KaysanLauncher.exe` from [Releases](../../releases/latest) and run it. No installer needed.
 2. Open **Setup** and install anything missing (Git, Zig 0.16.0, Python, Node.js).
 3. Pick a game, press **Install**, then choose your game folder and press **Play**.
 
@@ -23,7 +23,7 @@ Requires Node.js 22+, Rust (stable, MSVC) and the Visual Studio C++ build tools.
 npm install
 npm run tauri dev      # run the app
 npm run dev            # UI only, in a browser, with preview data
-npm run tauri build    # installer in src-tauri/target/release/bundle/nsis
+npm run tauri build -- --no-bundle   # src-tauri/target/release/kaysanlauncher.exe
 ```
 
 | Path | What |
@@ -33,15 +33,21 @@ npm run tauri build    # installer in src-tauri/target/release/bundle/nsis
 | `src-tauri/src/prereqs.rs` | Tool checks and one-click installs |
 | `src/routes/+page.svelte` | The interface |
 | `src/lib/glass.ts`, `liquid-glass.css` | Liquid glass (from stormaref/LiquidGlassSkill, MIT) |
-| `src/lib/updater.ts` | Launcher self-update |
+| `src-tauri/src/selfupdate.rs` | Launcher self-update |
 
 ## Releasing
 
-1. Bump `version` in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `package.json`.
-2. Commit, then tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
-3. GitHub Actions builds and signs the installer and publishes the release with `latest.json`. Installed launchers pick it up within an hour, or on next start.
+Releases are built on your PC, the same way as AzureCTL:
 
-Signing uses the `TAURI_SIGNING_PRIVATE_KEY` (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) repository secrets. Keep a backup of the private key: without it, existing installs can't verify new updates.
+1. Bump `version` in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `package.json`.
+2. Commit and push to `main`.
+3. Run `powershell -ExecutionPolicy Bypass -File scripts\publish-release.ps1`.
+
+The script builds the EXE, uploads it as the only asset of a new release, checks that GitHub's SHA-256 digest matches the file, publishes it and removes older releases (Git tags stay).
+
+## How self-update works
+
+Once per launch the app asks GitHub's latest-release API for a newer version. If there is one, it downloads `KaysanLauncher.exe` in the background and checks its size and SHA-256 against the digest GitHub reports. When you close the launcher, or click **Restart now**, a staged copy replaces the EXE (Restart now also opens the new version). Server files, saves and settings are never touched.
 
 ## License
 
