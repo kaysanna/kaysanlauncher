@@ -6,6 +6,7 @@
   import { openPath } from '@tauri-apps/plugin-opener';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { glass } from '$lib/glass';
+  import Backdrop from '$lib/Backdrop.svelte';
   import { api, type Overview, type GameStatus, type Prereq, type Action, type UpdateStatus } from '$lib/api';
   import { inTauri } from '$lib/mock';
 
@@ -26,6 +27,8 @@
   let confirm = $state<Confirm | null>(null);
   let rememberChoice = $state(false);
   let showLog = $state(false);
+  let showArt = $state(load('art', '1') === '1');
+  let artKey = $state(0); // bump to reload artwork (after install or adding images)
   let logEl = $state<HTMLElement | null>(null);
   let upd = $state<UpdateStatus>({ phase: 'idle', text: '', version: null, progress: 0 });
   async function restartForUpdate() {
@@ -241,6 +244,9 @@
 </script>
 
 <div class="app liquid-glass-backdrop" data-game={selected}>
+  {#key `${selected}:${artKey}:${game?.repo_status.installed ?? false}`}
+    <Backdrop game={selected} enabled={showArt} />
+  {/key}
   <!-- title bar -->
   <header class="titlebar" data-tauri-drag-region>
     <div class="brand" data-tauri-drag-region>
@@ -387,6 +393,24 @@
               <div class="segmented">
                 <button class:on={document.documentElement.dataset.theme === 'dark'} onclick={() => setTheme('dark')}>Dark</button>
                 <button class:on={document.documentElement.dataset.theme === 'light'} onclick={() => setTheme('light')}>Light</button>
+              </div>
+            </div>
+            <label class="setting">
+              <div>
+                <div class="setting-name">Character art backgrounds</div>
+                <div class="setting-desc">Azurepro shows the tuning art from its server files. Add your own images (like kaysanrooms mindscape art) to each game's art folder.</div>
+              </div>
+              <input type="checkbox" class="switch" checked={showArt} onchange={(e) => { showArt = e.currentTarget.checked; remember('art', showArt ? '1' : '0'); }} />
+            </label>
+            <div class="setting">
+              <div>
+                <div class="setting-name">Art folders</div>
+                <div class="setting-desc">PNG, JPG or WebP. Wide images (about 2048×1130) look best.</div>
+              </div>
+              <div class="row gap-sm">
+                {#each ov.games as g (g.id)}
+                  <button class="btn ghost" onclick={() => api.artworkFolder(g.id).then(openPath).then(() => artKey++).catch((e) => toast('error', String(e)))}>{g.title}</button>
+                {/each}
               </div>
             </div>
           </div>

@@ -92,6 +92,11 @@ export interface UpdateStatus {
   progress: number;
 }
 
+export interface Artwork {
+  path: string;
+  name: string;
+}
+
 export type Action = 'install' | 'check' | 'update' | 'build' | 'stop' | 'repair' | 'switch' | 'launch';
 
 const realApi = {
@@ -105,6 +110,8 @@ const realApi = {
   installPrereq: (id: string) => invoke<void>('install_prereq', { id }),
   onTask: (fn: (e: TaskEvent) => void) => listen<TaskEvent>('task', (e) => fn(e.payload)),
   onLog: (fn: (e: LogEvent) => void) => listen<LogEvent>('log', (e) => fn(e.payload)),
+  artwork: (game: string) => invoke<Artwork[]>('artwork', { game }),
+  artworkFolder: (game: string) => invoke<string>('artwork_folder', { game }),
   updateStatus: () => invoke<UpdateStatus>('self_update_status'),
   updateCheck: () => invoke<void>('self_update_check'),
   updateRestart: () => invoke<void>('self_update_restart'),
@@ -121,6 +128,8 @@ const previewApi: typeof realApi = {
   installPrereq: async () => {},
   onTask: noop as any,
   onLog: noop as any,
+  artwork: async () => [{ path: '/preview-art.png', name: 'Preview' }],
+  artworkFolder: async () => '',
   updateStatus: async () => ({ phase: 'ready', text: 'Update downloaded — Restart now to apply', version: 'v0.2.0', progress: 1 }),
   updateCheck: async () => {},
   updateRestart: async () => {},
