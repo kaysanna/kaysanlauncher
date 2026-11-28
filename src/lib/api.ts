@@ -85,6 +85,13 @@ export interface LogEvent {
   line: string;
 }
 
+export interface UpdateStatus {
+  phase: 'idle' | 'checking' | 'downloading' | 'ready' | 'installing' | 'current' | 'failed';
+  text: string;
+  version: string | null;
+  progress: number;
+}
+
 export type Action = 'install' | 'check' | 'update' | 'build' | 'stop' | 'repair' | 'switch' | 'launch';
 
 const realApi = {
@@ -98,6 +105,10 @@ const realApi = {
   installPrereq: (id: string) => invoke<void>('install_prereq', { id }),
   onTask: (fn: (e: TaskEvent) => void) => listen<TaskEvent>('task', (e) => fn(e.payload)),
   onLog: (fn: (e: LogEvent) => void) => listen<LogEvent>('log', (e) => fn(e.payload)),
+  updateStatus: () => invoke<UpdateStatus>('self_update_status'),
+  updateCheck: () => invoke<void>('self_update_check'),
+  updateRestart: () => invoke<void>('self_update_restart'),
+  onUpdate: (fn: (s: UpdateStatus) => void) => listen<UpdateStatus>('self-update', (e) => fn(e.payload)),
 };
 
 const noop = async () => () => {};
@@ -110,6 +121,10 @@ const previewApi: typeof realApi = {
   installPrereq: async () => {},
   onTask: noop as any,
   onLog: noop as any,
+  updateStatus: async () => ({ phase: 'ready', text: 'Update downloaded — Restart now to apply', version: 'v0.2.0', progress: 1 }),
+  updateCheck: async () => {},
+  updateRestart: async () => {},
+  onUpdate: noop as any,
 };
 
 export const api = inTauri ? realApi : previewApi;
