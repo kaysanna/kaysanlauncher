@@ -1,0 +1,60 @@
+//! Launcher settings, saved as JSON in the app config folder.
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct GameCfg {
+    pub client_path: Option<String>,
+    pub branch: Option<String>,
+    /// Branch name -> commit that was last built successfully.
+    #[serde(default)]
+    pub built: HashMap<String, String>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Config {
+    /// Folder holding the server checkouts; `None` uses the default.
+    pub install_root: Option<PathBuf>,
+    /// Pull updates automatically before playing.
+    #[serde(default = "yes")]
+    pub auto_update: bool,
+    /// Azurepro: set aside official-launcher downloads without asking each time.
+    #[serde(default)]
+    pub auto_set_aside: bool,
+    #[serde(default)]
+    pub games: HashMap<String, GameCfg>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config { install_root: None, auto_update: true, auto_set_aside: false, games: HashMap::new() }
+    }
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Config {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_string_pretty(self).unwrap()).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    }
+
+    pub fn game(&mut self, id: &str) -> &mut GameCfg {
+        self.games.entry(id.to_string()).or_default()
+    }
+}
