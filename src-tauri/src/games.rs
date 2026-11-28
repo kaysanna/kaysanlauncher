@@ -37,6 +37,9 @@ pub struct GameDef {
     pub build_takes_client: bool,
     /// Play script supports `-SwitchRevision` (Azurepro's "set aside official downloads").
     pub play_has_switch_revision: bool,
+    /// Folder of background artwork inside the checkout. The art stays in the server
+    /// repo (user-supplied, owned by its rights holders); the launcher only displays it.
+    pub art_dir: &'static str,
 }
 
 pub const GAMES: &[GameDef] = &[
@@ -58,6 +61,7 @@ pub const GAMES: &[GameDef] = &[
         build_takes_zig: false,
         build_takes_client: true,
         play_has_switch_revision: true,
+        art_dir: r"server\client-patch\en-patch\assets\launcher\backgrounds",
     },
     GameDef {
         id: "kaysanrooms",
@@ -78,6 +82,7 @@ pub const GAMES: &[GameDef] = &[
         build_takes_zig: true,
         build_takes_client: false,
         play_has_switch_revision: false,
+        art_dir: r"assets\launcher\backgrounds",
     },
 ];
 

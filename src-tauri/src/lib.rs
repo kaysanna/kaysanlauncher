@@ -634,6 +634,60 @@ fn install_prereq(app: AppHandle, id: String) -> Result<(), String> {
     })
 }
 
+/// Personal artwork folder: %LOCALAPPDATA%\KaysanLauncher\backgrounds\<game>.
+fn local_art_dir(game: &str) -> PathBuf {
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());
+    PathBuf::from(local).join("KaysanLauncher").join("backgrounds").join(game)
+}
+
+#[derive(Serialize)]
+struct Artwork {
+    path: String,
+    name: String,
+}
+
+/// Background artwork for a game: the art shipped in its server checkout (Azurepro's
+/// tuning art) plus anything in the personal folder. Only these folders are opened
+/// to the window's asset protocol.
+#[tauri::command]
+fn artwork(app: AppHandle, st: State<'_, Shared>, game: String) -> Result<Vec<Artwork>, String> {
+    let g = games::find(&game)?;
+    let local = local_art_dir(g.id);
+    let _ = std::fs::create_dir_all(&local);
+    let mut out = Vec::new();
+    for dir in [st.checkout(g).join(g.art_dir), local] {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let _ = app.asset_protocol_scope().allow_directory(&dir, false);
+        let mut files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp")
+            })
+            .collect();
+        files.sort();
+        for p in files {
+            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+            // "<id>_<Name>" -> "Name" (Azurepro's naming), otherwise the file name.
+            let name = match stem.split_once('_') {
+                Some((id, rest)) if id.chars().all(|c| c.is_ascii_digit()) => rest.replace('_', " "),
+                _ => stem.replace('_', " "),
+            };
+            out.push(Artwork { path: p.display().to_string(), name });
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+fn artwork_folder(game: String) -> Result<String, String> {
+    let g = games::find(&game)?;
+    let dir = local_art_dir(g.id);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.display().to_string())
+}
+
 #[tauri::command]
 fn validate_client(game: String, path: String) -> Result<bool, String> {
     let g = games::find(&game)?;
@@ -695,6 +749,8 @@ pub fn run() {
             get_prereqs,
             install_prereq,
             validate_client,
+            artwork,
+            artwork_folder,
             self_update_status,
             self_update_check,
             self_update_restart
