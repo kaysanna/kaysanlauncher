@@ -1,0 +1,675 @@
+mod config;
+mod games;
+mod git;
+mod prereqs;
+mod procs;
+
+use config::Config;
+use games::GameDef;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+// ───────────────────────────── state ─────────────────────────────
+
+pub struct AppState {
+    config: Mutex<Config>,
+    config_path: PathBuf,
+    default_root: PathBuf,
+    tools: PathBuf,
+    /// Task key ("azurepro", "kaysanrooms", "setup") -> running action.
+    busy: Mutex<HashMap<String, String>>,
+    /// Game id -> unix ms of the last successful fetch.
+    checked: Mutex<HashMap<String, u64>>,
+    path_cache: Mutex<Option<(std::time::Instant, String)>>,
+}
+
+type Shared = Arc<AppState>;
+
+impl AppState {
+    fn install_root(&self) -> PathBuf {
+        self.config.lock().unwrap().install_root.clone().unwrap_or_else(|| self.default_root.clone())
+    }
+    fn checkout(&self, g: &GameDef) -> PathBuf {
+        self.install_root().join(g.id)
+    }
+    fn branch(&self, g: &GameDef) -> String {
+        let cfg = self.config.lock().unwrap();
+        cfg.games
+            .get(g.id)
+            .and_then(|c| c.branch.clone())
+            .filter(|b| g.has_branch(b))
+            .unwrap_or_else(|| g.default_branch().to_string())
+    }
+    fn save(&self) -> Result<(), String> {
+        self.config.lock().unwrap().save(&self.config_path)
+    }
+    /// PATH re-read from the registry (so freshly installed tools are found),
+    /// cached briefly because the status poll calls this every few seconds.
+    fn path_env(&self) -> String {
+        let mut cache = self.path_cache.lock().unwrap();
+        if let Some((at, p)) = cache.as_ref() {
+            if at.elapsed().as_secs() < 20 {
+                return p.clone();
+            }
+        }
+        let zig = prereqs::managed_zig_dir(&self.tools);
+        let p = procs::fresh_path(&[zig.as_path()]);
+        *cache = Some((std::time::Instant::now(), p.clone()));
+        p
+    }
+    fn forget_path(&self) {
+        *self.path_cache.lock().unwrap() = None;
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+// ───────────────────────────── views ─────────────────────────────
+
+#[derive(Serialize)]
+struct GameStatus {
+    id: &'static str,
+    title: &'static str,
+    subtitle: &'static str,
+    repo: &'static str,
+    branches: Vec<games::Branch>,
+    path: String,
+    branch: String,
+    repo_status: git::RepoStatus,
+    changes: Vec<git::Commit>,
+    needs_build: bool,
+    last_checked: Option<u64>,
+    running: bool,
+    busy: Option<String>,
+    client_path: Option<String>,
+    client_ok: bool,
+    client_hint: &'static str,
+    client_marker: &'static str,
+}
+
+#[derive(Serialize)]
+struct Settings {
+    install_root: String,
+    default_root: String,
+    auto_update: bool,
+    auto_set_aside: bool,
+    version: String,
+}
+
+fn client_ok(g: &GameDef, path: Option<&str>) -> bool {
+    path.map(|p| Path::new(p).join(g.client_marker).is_file()).unwrap_or(false)
+}
+
+fn build_current(st: &AppState, g: &GameDef, dir: &Path, branch: &str, path_env: &str) -> bool {
+    let head = git::full_head(dir, path_env);
+    let built = st.config.lock().unwrap().games.get(g.id).and_then(|c| c.built.get(branch).cloned());
+    head.is_some() && head == built && dir.join(g.build_marker).exists()
+}
+
+fn status_of(st: &AppState, g: &'static GameDef, path_env: &str) -> GameStatus {
+    let dir = st.checkout(g);
+    let branch = st.branch(g);
+    let repo_status = git::status(&dir, &branch, path_env);
+    let needs_build = repo_status.installed && !build_current(st, g, &dir, &branch, path_env);
+    let client_path = st.config.lock().unwrap().games.get(g.id).and_then(|c| c.client_path.clone());
+    GameStatus {
+        id: g.id,
+        title: g.title,
+        subtitle: g.subtitle,
+        repo: g.repo,
+        branches: g.branches.to_vec(),
+        path: dir.display().to_string(),
+        changes: git::recent(&dir, &branch, repo_status.behind, repo_status.ahead, path_env),
+        branch,
+        repo_status,
+        needs_build,
+        last_checked: st.checked.lock().unwrap().get(g.id).copied(),
+        running: procs::is_running(g.process_name, path_env),
+        busy: st.busy.lock().unwrap().get(g.id).cloned(),
+        client_ok: client_ok(g, client_path.as_deref()),
+        client_path,
+        client_hint: g.client_hint,
+        client_marker: g.client_marker,
+    }
+}
+
+// ───────────────────────────── tasks ─────────────────────────────
+
+#[derive(Serialize, Clone)]
+struct TaskEvent {
+    key: String,
+    action: String,
+    state: &'static str,
+    phase: Option<String>,
+    message: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+struct LogEvent {
+    key: String,
+    line: String,
+}
+
+struct Ctx {
+    app: AppHandle,
+    st: Shared,
+    key: String,
+    action: String,
+    path_env: String,
+}
+
+impl Ctx {
+    fn log(&self, line: &str) {
+        let _ = self.app.emit("log", LogEvent { key: self.key.clone(), line: line.to_string() });
+    }
+    fn phase(&self, phase: &str, message: &str) {
+        self.log(&format!("▸ {message}"));
+        let _ = self.app.emit(
+            "task",
+            TaskEvent {
+                key: self.key.clone(),
+                action: self.action.clone(),
+                state: "running",
+                phase: Some(phase.into()),
+                message: Some(message.into()),
+            },
+        );
+    }
+    fn git(&self, dir: Option<&Path>, args: &[&str]) -> Result<(), String> {
+        self.log(&format!("$ git {}", args.join(" ")));
+        git::run(dir, &self.path_env, args, &mut |l| self.log(l))
+    }
+    fn script(&self, dir: &Path, script: &str, args: &[String]) -> Result<procs::Streamed, String> {
+        let path = dir.join(script);
+        if !path.is_file() {
+            return Err(format!("{script} is missing from the checkout."));
+        }
+        self.log(&format!("$ {script} {}", args.join(" ")));
+        let mut cmd = procs::powershell_file(&path, args, &self.path_env);
+        cmd.current_dir(dir);
+        procs::stream(cmd, |l| self.log(l))
+    }
+}
+
+enum Outcome {
+    Done(String),
+    /// Stop and ask the user something; `kind` tells the UI which question.
+    Confirm(&'static str, String),
+}
+
+fn spawn_task(
+    app: AppHandle,
+    key: &str,
+    action: &str,
+    work: impl FnOnce(&Ctx) -> Result<Outcome, String> + Send + 'static,
+) -> Result<(), String> {
+    let st: Shared = app.state::<Shared>().inner().clone();
+    {
+        let mut busy = st.busy.lock().unwrap();
+        if let Some(current) = busy.get(key) {
+            return Err(format!("Already busy: {current}."));
+        }
+        busy.insert(key.to_string(), action.to_string());
+    }
+    let ctx = Ctx { app: app.clone(), st: st.clone(), key: key.into(), action: action.into(), path_env: String::new() };
+    std::thread::spawn(move || {
+        let mut ctx = ctx;
+        ctx.path_env = ctx.st.path_env();
+        let _ = ctx.app.emit(
+            "task",
+            TaskEvent { key: ctx.key.clone(), action: ctx.action.clone(), state: "running", phase: None, message: None },
+        );
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&ctx)))
+            .unwrap_or_else(|_| Err("The launcher hit an internal error.".into()));
+        ctx.st.busy.lock().unwrap().remove(&ctx.key);
+        if ctx.key == "setup" {
+            ctx.st.forget_path();
+        }
+        let (state, message) = match result {
+            Ok(Outcome::Done(m)) => ("done", m),
+            Ok(Outcome::Confirm(kind, m)) => (kind, m),
+            Err(e) => {
+                ctx.log(&format!("✖ {e}"));
+                ("error", e)
+            }
+        };
+        let _ = ctx.app.emit(
+            "task",
+            TaskEvent { key: ctx.key.clone(), action: ctx.action.clone(), state, phase: None, message: Some(message) },
+        );
+    });
+    Ok(())
+}
+
+// ─────────────────────────── game steps ───────────────────────────
+
+fn ensure_closed(ctx: &Ctx, g: &GameDef) -> Result<(), String> {
+    if procs::is_running(g.process_name, &ctx.path_env) {
+        return Err(format!("Close {} first.", g.title));
+    }
+    Ok(())
+}
+
+fn step_install(ctx: &Ctx, g: &GameDef) -> Result<(), String> {
+    let dir = ctx.st.checkout(g);
+    if git::is_repo(&dir) {
+        return Ok(());
+    }
+    if dir.exists() && std::fs::read_dir(&dir).map(|mut d| d.next().is_some()).unwrap_or(false) {
+        return Err(format!("{} already exists and is not a git checkout. Move it away or pick another install folder.", dir.display()));
+    }
+    std::fs::create_dir_all(dir.parent().unwrap()).map_err(|e| e.to_string())?;
+    let branch = ctx.st.branch(g);
+    ctx.phase("download", &format!("Downloading {} ({branch})", g.title));
+    let d = dir.display().to_string();
+    ctx.git(None, &["clone", "--progress", "--branch", &branch, g.repo, &d])?;
+    ctx.st.checked.lock().unwrap().insert(g.id.into(), now_ms());
+    Ok(())
+}
+
+fn step_fetch(ctx: &Ctx, g: &GameDef) -> Result<git::RepoStatus, String> {
+    let dir = ctx.st.checkout(g);
+    let branch = ctx.st.branch(g);
+    ctx.phase("check", "Checking GitLab for updates");
+    ctx.git(Some(&dir), &["fetch", "--progress", "--prune", "origin"])?;
+    ctx.st.checked.lock().unwrap().insert(g.id.into(), now_ms());
+    Ok(git::status(&dir, &branch, &ctx.path_env))
+}
+
+/// Fast-forward to GitLab. Returns how many commits were pulled.
+fn step_pull(ctx: &Ctx, g: &GameDef, strict: bool) -> Result<u32, String> {
+    let s = step_fetch(ctx, g)?;
+    let dir = ctx.st.checkout(g);
+    let branch = ctx.st.branch(g);
+    if s.behind == 0 {
+        ctx.log("Already up to date.");
+        return Ok(0);
+    }
+    let blocked = if s.dirty {
+        Some("Files in the server folder were changed locally, so the update was skipped. Use Repair to match GitLab.")
+    } else if s.ahead > 0 {
+        Some("This copy has commits GitLab doesn't (the branch was rewritten), so the update was skipped. Use Repair to match GitLab.")
+    } else {
+        None
+    };
+    if let Some(msg) = blocked {
+        if strict {
+            return Err(msg.into());
+        }
+        ctx.log(&format!("⚠ {msg}"));
+        return Ok(0);
+    }
+    ensure_closed(ctx, g)?;
+    ctx.phase("update", &format!("Installing {} update{}", s.behind, if s.behind == 1 { "" } else { "s" }));
+    ctx.git(Some(&dir), &["merge", "--ff-only", &format!("origin/{branch}")])?;
+    Ok(s.behind)
+}
+
+fn step_stop(ctx: &Ctx, g: &GameDef) -> Result<(), String> {
+    let dir = ctx.st.checkout(g);
+    if dir.join(g.stop_script).is_file() {
+        let out = ctx.script(&dir, g.stop_script, &[])?;
+        if out.code != 0 {
+            return Err("The stop script reported an error.".into());
+        }
+    }
+    Ok(())
+}
+
+fn step_build(ctx: &Ctx, g: &GameDef) -> Result<(), String> {
+    ensure_closed(ctx, g)?;
+    let dir = ctx.st.checkout(g);
+    let branch = ctx.st.branch(g);
+    ctx.phase("build", "Building the servers (the first build takes a while)");
+    let _ = step_stop(ctx, g);
+    let mut args = Vec::new();
+    if g.build_takes_zig {
+        let zig = prereqs::zig_exe(&ctx.st.tools, &ctx.path_env)
+            .ok_or("Zig 0.16.0 is not installed. Open Setup to install it.")?;
+        args.push("-Zig".into());
+        args.push(zig.display().to_string());
+    }
+    if g.build_takes_client {
+        let client = ctx.st.config.lock().unwrap().games.get(g.id).and_then(|c| c.client_path.clone());
+        if let Some(c) = client.filter(|c| client_ok(g, Some(c))) {
+            args.push("-ClientPath".into());
+            args.push(c);
+        }
+    }
+    let out = ctx.script(&dir, g.build_script, &args)?;
+    if out.code != 0 {
+        return Err(last_error(&out.tail, "The build failed. Open the log for details."));
+    }
+    if let Some(head) = git::full_head(&dir, &ctx.path_env) {
+        ctx.st.config.lock().unwrap().game(g.id).built.insert(branch, head);
+        ctx.st.save()?;
+    }
+    Ok(())
+}
+
+fn last_error(tail: &[String], fallback: &str) -> String {
+    tail.iter()
+        .rev()
+        .map(|l| l.trim())
+        .find(|l| {
+            !l.is_empty()
+                && !l.starts_with("At ")
+                && !l.starts_with('+')
+                && !l.starts_with("CategoryInfo")
+                && !l.starts_with("FullyQualifiedErrorId")
+                && !l.chars().all(|c| c == '~' || c == ' ')
+        })
+        .map(|l| l.to_string())
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+fn step_play(ctx: &Ctx, g: &GameDef, switch_revision: bool) -> Result<Outcome, String> {
+    ensure_closed(ctx, g)?;
+    let dir = ctx.st.checkout(g);
+    let client = ctx.st.config.lock().unwrap().games.get(g.id).and_then(|c| c.client_path.clone());
+    let client = client
+        .filter(|c| client_ok(g, Some(c)))
+        .ok_or_else(|| format!("Choose your game folder first ({}).", g.client_marker))?;
+    ctx.phase("launch", "Starting the servers and the game");
+    let mut args = vec!["-ClientPath".to_string(), client];
+    if g.play_has_switch_revision && (switch_revision || ctx.st.config.lock().unwrap().auto_set_aside) {
+        args.push("-SwitchRevision".into());
+    }
+    let out = ctx.script(&dir, g.play_script, &args)?;
+    if out.code != 0 {
+        let joined = out.tail.join("\n");
+        if g.play_has_switch_revision && (joined.contains("Set them aside") || joined.contains("-SwitchRevision")) {
+            return Ok(Outcome::Confirm(
+                "confirm_set_aside",
+                "This game folder has resources downloaded by the official launcher. They need to be set aside (renamed, nothing is deleted) before the private server can use this folder.".into(),
+            ));
+        }
+        if joined.contains("canceled by the user") || joined.contains("cancelled by the user") {
+            return Err("The Windows admin prompt was declined, so the game did not start.".into());
+        }
+        return Err(last_error(&out.tail, "The game failed to start. Open the log for details."));
+    }
+    Ok(Outcome::Done(format!("{} is running. The servers stop when you close the game.", g.title)))
+}
+
+fn run_action(ctx: &Ctx, g: &'static GameDef, action: &str, opts: &StartOpts) -> Result<Outcome, String> {
+    let installed = git::is_repo(&ctx.st.checkout(g));
+    if !installed && action == "switch" {
+        // Nothing downloaded yet: remember the branch so Install clones it.
+        let target = opts.branch.clone().filter(|b| g.has_branch(b)).ok_or("Unknown branch.")?;
+        ctx.st.config.lock().unwrap().game(g.id).branch = Some(target);
+        ctx.st.save()?;
+        return Ok(Outcome::Done("Branch selected. It downloads when you install.".into()));
+    }
+    if !installed && !matches!(action, "install" | "launch") {
+        return Err(format!("{} is not installed yet.", g.title));
+    }
+    match action {
+        "install" => {
+            step_install(ctx, g)?;
+            step_build(ctx, g)?;
+            Ok(Outcome::Done(format!("{} is installed and built.", g.title)))
+        }
+        "check" => {
+            let s = step_fetch(ctx, g)?;
+            Ok(Outcome::Done(if s.behind == 0 { "Up to date.".into() } else { format!("{} update(s) available.", s.behind) }))
+        }
+        "update" => {
+            let n = step_pull(ctx, g, true)?;
+            let dir = ctx.st.checkout(g);
+            let branch = ctx.st.branch(g);
+            if !build_current(&ctx.st, g, &dir, &branch, &ctx.path_env) {
+                step_build(ctx, g)?;
+            }
+            Ok(Outcome::Done(if n == 0 { "Already up to date.".into() } else { format!("Updated ({n} new commit(s)) and rebuilt.") }))
+        }
+        "build" => {
+            step_build(ctx, g)?;
+            Ok(Outcome::Done("Build finished.".into()))
+        }
+        "stop" => {
+            ctx.phase("stop", "Stopping the servers");
+            step_stop(ctx, g)?;
+            Ok(Outcome::Done("Servers stopped.".into()))
+        }
+        "repair" => {
+            ensure_closed(ctx, g)?;
+            let dir = ctx.st.checkout(g);
+            let branch = ctx.st.branch(g);
+            step_fetch(ctx, g)?;
+            ctx.phase("update", "Resetting server files to match GitLab");
+            // Saves, logs and build output are git-ignored, so a hard reset leaves them alone.
+            ctx.git(Some(&dir), &["reset", "--hard", &format!("origin/{branch}")])?;
+            step_build(ctx, g)?;
+            Ok(Outcome::Done("Repaired and rebuilt.".into()))
+        }
+        "switch" => {
+            let target = opts.branch.clone().ok_or("No branch given.")?;
+            if !g.has_branch(&target) {
+                return Err(format!("{} has no branch {target}.", g.title));
+            }
+            ensure_closed(ctx, g)?;
+            let dir = ctx.st.checkout(g);
+            let s = git::status(&dir, &target, &ctx.path_env);
+            if s.dirty {
+                return Err("Files in the server folder were changed locally. Use Repair first.".into());
+            }
+            let label = g.branches.iter().find(|b| b.name == target).map(|b| b.label).unwrap_or("");
+            ctx.phase("check", &format!("Switching to the {label} branch"));
+            let _ = step_stop(ctx, g);
+            ctx.git(Some(&dir), &["fetch", "--progress", "origin", &target])?;
+            // Track origin/<branch> whether or not a local branch exists yet.
+            ctx.git(Some(&dir), &["checkout", "-B", &target, &format!("origin/{target}")])?;
+            {
+                ctx.st.config.lock().unwrap().game(g.id).branch = Some(target.clone());
+            }
+            ctx.st.save()?;
+            if !build_current(&ctx.st, g, &dir, &target, &ctx.path_env) {
+                step_build(ctx, g)?;
+            }
+            Ok(Outcome::Done(format!("Switched to {label}.")))
+        }
+        "launch" => {
+            step_install(ctx, g)?;
+            let auto = ctx.st.config.lock().unwrap().auto_update;
+            if auto {
+                if let Err(e) = step_pull(ctx, g, false) {
+                    // Offline or GitLab unreachable: play what is installed.
+                    ctx.log(&format!("⚠ Could not check for updates: {e}"));
+                }
+            }
+            let dir = ctx.st.checkout(g);
+            let branch = ctx.st.branch(g);
+            if !build_current(&ctx.st, g, &dir, &branch, &ctx.path_env) {
+                step_build(ctx, g)?;
+            }
+            step_play(ctx, g, opts.switch_revision)
+        }
+        other => Err(format!("Unknown action {other}.")),
+    }
+}
+
+// ─────────────────────────── commands ───────────────────────────
+
+#[derive(Deserialize, Default)]
+struct StartOpts {
+    #[serde(default)]
+    switch_revision: bool,
+    branch: Option<String>,
+}
+
+#[tauri::command]
+async fn overview(st: State<'_, Shared>) -> Result<serde_json::Value, String> {
+    let st = st.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let path_env = st.path_env();
+        let games: Vec<GameStatus> = games::GAMES.iter().map(|g| status_of(&st, g, &path_env)).collect();
+        let cfg = st.config.lock().unwrap().clone();
+        let settings = Settings {
+            install_root: st.install_root().display().to_string(),
+            default_root: st.default_root.display().to_string(),
+            auto_update: cfg.auto_update,
+            auto_set_aside: cfg.auto_set_aside,
+            version: env!("CARGO_PKG_VERSION").into(),
+        };
+        serde_json::json!({ "games": games, "settings": settings, "setupBusy": st.busy.lock().unwrap().get("setup").cloned() })
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn start(app: AppHandle, game: String, action: String, opts: Option<StartOpts>) -> Result<(), String> {
+    let g = games::find(&game)?;
+    let opts = opts.unwrap_or_default();
+    let label = match action.as_str() {
+        "install" => "Installing",
+        "check" => "Checking for updates",
+        "update" => "Updating",
+        "build" => "Building",
+        "stop" => "Stopping servers",
+        "repair" => "Repairing",
+        "switch" => "Switching branch",
+        "launch" => "Launching",
+        _ => "Working",
+    };
+    let a = action.clone();
+    spawn_task(app, g.id, label, move |ctx| run_action(ctx, g, &a, &opts))
+}
+
+#[tauri::command]
+fn set_client(st: State<'_, Shared>, game: String, path: String) -> Result<(), String> {
+    let g = games::find(&game)?;
+    let p = PathBuf::from(path.trim().trim_matches('"'));
+    if !p.join(g.client_marker).is_file() {
+        return Err(format!("{} wasn't found in that folder. {}.", g.client_marker, g.client_hint));
+    }
+    st.config.lock().unwrap().game(g.id).client_path = Some(p.display().to_string());
+    st.save()
+}
+
+#[tauri::command]
+fn save_settings(
+    st: State<'_, Shared>,
+    auto_update: bool,
+    auto_set_aside: bool,
+    install_root: Option<String>,
+) -> Result<(), String> {
+    if !st.busy.lock().unwrap().is_empty() && install_root.is_some() {
+        return Err("Wait for running tasks to finish before moving the install folder.".into());
+    }
+    let new_root = install_root.map(PathBuf::from);
+    if let Some(root) = &new_root {
+        let old = st.install_root();
+        if root != &old {
+            std::fs::create_dir_all(root).map_err(|e| format!("Can't use that folder: {e}"))?;
+            for g in games::GAMES {
+                let (from, to) = (old.join(g.id), root.join(g.id));
+                if git::is_repo(&from) {
+                    if to.exists() {
+                        return Err(format!("{} already exists in the new folder.", g.id));
+                    }
+                    std::fs::rename(&from, &to).map_err(|e| {
+                        format!("Couldn't move {} ({e}). Moving between drives isn't supported; move the folder yourself, then pick it again.", g.id)
+                    })?;
+                }
+            }
+        }
+    }
+    {
+        let mut cfg = st.config.lock().unwrap();
+        cfg.auto_update = auto_update;
+        cfg.auto_set_aside = auto_set_aside;
+        if let Some(root) = new_root {
+            cfg.install_root = if root == st.default_root { None } else { Some(root) };
+        }
+    }
+    st.save()
+}
+
+#[tauri::command]
+async fn get_prereqs(st: State<'_, Shared>) -> Result<Vec<prereqs::Prereq>, String> {
+    let st = st.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || prereqs::check(&st.tools, &st.path_env()))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn install_prereq(app: AppHandle, id: String) -> Result<(), String> {
+    let label = format!("Installing {id}");
+    spawn_task(app, "setup", &label, move |ctx| {
+        if id == "zig" {
+            ctx.phase("install", "Installing Zig 0.16.0");
+            let script = prereqs::zig_install_script(&ctx.st.tools);
+            let mut cmd = procs::command("powershell.exe", &ctx.path_env);
+            cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script]);
+            let out = procs::stream(cmd, |l| ctx.log(l))?;
+            if out.code != 0 {
+                return Err(last_error(&out.tail, "Zig could not be installed."));
+            }
+            return Ok(Outcome::Done("Zig 0.16.0 installed.".into()));
+        }
+        let pkg = prereqs::winget_id(&id).ok_or("Unknown tool.")?;
+        ctx.phase("install", &format!("Installing {pkg} with winget (Windows may ask for permission)"));
+        let mut cmd = procs::command("winget", &ctx.path_env);
+        cmd.args([
+            "install", "--id", pkg, "-e", "--silent", "--accept-package-agreements",
+            "--accept-source-agreements", "--disable-interactivity",
+        ]);
+        let out = procs::stream(cmd, |l| ctx.log(l))
+            .map_err(|_| "winget isn't available. Install the App Installer from the Microsoft Store, or install the tool manually.".to_string())?;
+        // winget returns a non-zero code when the package is already installed and current.
+        if out.code != 0 && !out.tail.iter().any(|l| l.contains("already installed") || l.contains("No newer package")) {
+            return Err(last_error(&out.tail, "The installer failed."));
+        }
+        Ok(Outcome::Done(format!("{pkg} installed.")))
+    })
+}
+
+#[tauri::command]
+fn validate_client(game: String, path: String) -> Result<bool, String> {
+    let g = games::find(&game)?;
+    Ok(client_ok(g, Some(path.trim().trim_matches('"'))))
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .setup(|app| {
+            let config_path = app.path().app_config_dir()?.join("config.json");
+            let local = app.path().app_local_data_dir()?;
+            let state = AppState {
+                config: Mutex::new(Config::load(&config_path)),
+                config_path,
+                default_root: local.join("servers"),
+                tools: local.join("tools"),
+                busy: Mutex::new(HashMap::new()),
+                checked: Mutex::new(HashMap::new()),
+                path_cache: Mutex::new(None),
+            };
+            app.manage::<Shared>(Arc::new(state));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            overview,
+            start,
+            set_client,
+            save_settings,
+            get_prereqs,
+            install_prereq,
+            validate_client
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Kaysan Launcher");
+}
