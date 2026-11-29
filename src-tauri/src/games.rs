@@ -40,6 +40,9 @@ pub struct GameDef {
     /// Folder of background artwork inside the checkout. The art stays in the server
     /// repo (user-supplied, owned by its rights holders); the launcher only displays it.
     pub art_dir: &'static str,
+    /// File-name prefixes (lower case) of artwork never shown: male characters are
+    /// excluded from backgrounds.
+    pub art_exclude: &'static [&'static str],
 }
 
 pub const GAMES: &[GameDef] = &[
@@ -62,6 +65,7 @@ pub const GAMES: &[GameDef] = &[
         build_takes_client: true,
         play_has_switch_revision: true,
         art_dir: r"server\client-patch\en-patch\assets\launcher\backgrounds",
+        art_exclude: &["199002_"], // Starborn B (male main character)
     },
     GameDef {
         id: "kaysanrooms",
@@ -83,6 +87,11 @@ pub const GAMES: &[GameDef] = &[
         build_takes_client: false,
         play_has_switch_revision: false,
         art_dir: r"assets\launcher\backgrounds",
+        // Male agents (gender 1 in AvatarBaseTemplateTb) and the male Proxy variant.
+        art_exclude: &[
+            "1081_", "1111_", "1121_", "1141_", "1161_", "1201_", "1271_", "1291_", "1421_", "1441_",
+            "1471_", "1531_", "1631_", "1551_pyrois_male",
+        ],
     },
 ];
 

@@ -85,6 +85,7 @@ struct GameStatus {
     repo_status: git::RepoStatus,
     changes: Vec<git::Commit>,
     needs_build: bool,
+    build_secs: Option<u64>,
     last_checked: Option<u64>,
     running: bool,
     busy: Option<String>,
@@ -100,6 +101,7 @@ struct Settings {
     default_root: String,
     auto_update: bool,
     auto_set_aside: bool,
+    root_chosen: bool,
     version: String,
 }
 
@@ -118,6 +120,7 @@ fn status_of(st: &AppState, g: &'static GameDef, path_env: &str) -> GameStatus {
     let branch = st.branch(g);
     let repo_status = git::status(&dir, &branch, path_env);
     let needs_build = repo_status.installed && !build_current(st, g, &dir, &branch, path_env);
+    let installed = repo_status.installed;
     let client_path = st.config.lock().unwrap().games.get(g.id).and_then(|c| c.client_path.clone());
     GameStatus {
         id: g.id,
@@ -130,8 +133,11 @@ fn status_of(st: &AppState, g: &'static GameDef, path_env: &str) -> GameStatus {
         branch,
         repo_status,
         needs_build,
+        build_secs: st.config.lock().unwrap().games.get(g.id).and_then(|c| c.build_secs),
         last_checked: st.checked.lock().unwrap().get(g.id).copied(),
-        running: procs::is_running(g.process_name, path_env),
+        // A game started outside the launcher (e.g. another client copy) only counts
+        // once this server is installed; before that it would wrongly show "Playing".
+        running: installed && procs::is_running(g.process_name, path_env),
         busy: st.busy.lock().unwrap().get(g.id).cloned(),
         client_ok: client_ok(g, client_path.as_deref()),
         client_path,
@@ -343,10 +349,12 @@ fn step_build(ctx: &Ctx, g: &GameDef) -> Result<(), String> {
             args.push(c);
         }
     }
+    let started = std::time::Instant::now();
     let out = ctx.script(&dir, g.build_script, &args)?;
     if out.code != 0 {
         return Err(last_error(&out.tail, "The build failed. Open the log for details."));
     }
+    ctx.st.config.lock().unwrap().game(g.id).build_secs = Some(started.elapsed().as_secs().max(1));
     if let Some(head) = git::full_head(&dir, &ctx.path_env) {
         ctx.st.config.lock().unwrap().game(g.id).built.insert(branch, head);
         ctx.st.save()?;
@@ -370,7 +378,7 @@ fn last_error(tail: &[String], fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
-fn step_play(ctx: &Ctx, g: &GameDef, switch_revision: bool) -> Result<Outcome, String> {
+fn step_play(ctx: &Ctx, g: &'static GameDef, switch_revision: bool) -> Result<Outcome, String> {
     ensure_closed(ctx, g)?;
     let dir = ctx.st.checkout(g);
     let client = ctx.st.config.lock().unwrap().games.get(g.id).and_then(|c| c.client_path.clone());
@@ -396,7 +404,59 @@ fn step_play(ctx: &Ctx, g: &GameDef, switch_revision: bool) -> Result<Outcome, S
         }
         return Err(last_error(&out.tail, "The game failed to start. Open the log for details."));
     }
+    watch_game_then_stop(ctx, g);
     Ok(Outcome::Done(format!("{} is running. The servers stop when you close the game.", g.title)))
+}
+
+/// Safety net: each repo's play script starts its own watcher to stop the servers when
+/// the game closes, but if that watcher fails the servers keep running (and keep their
+/// files locked against the next build). The launcher watches too: once the game has
+/// been seen running and then stays closed, it runs the repo's stop script, which only
+/// stops servers that checkout recorded starting.
+fn watch_game_then_stop(ctx: &Ctx, g: &'static GameDef) {
+    let app = ctx.app.clone();
+    let st = ctx.st.clone();
+    let path_env = ctx.path_env.clone();
+    std::thread::spawn(move || {
+        let log = |line: &str| {
+            let _ = app.emit("log", LogEvent { key: g.id.to_string(), line: line.to_string() });
+        };
+        let poll = std::time::Duration::from_secs(3);
+        // Wait up to two minutes for the game window to appear.
+        let mut seen = false;
+        for _ in 0..40 {
+            if procs::is_running(g.process_name, &path_env) {
+                seen = true;
+                break;
+            }
+            std::thread::sleep(poll);
+        }
+        if !seen {
+            return;
+        }
+        // Then until it has been closed for two checks in a row (a restart in between,
+        // e.g. after an in-game resource update, keeps the servers).
+        let mut closed = 0;
+        while closed < 2 {
+            std::thread::sleep(poll);
+            closed = if procs::is_running(g.process_name, &path_env) { 0 } else { closed + 1 };
+        }
+        // Don't interfere if the launcher started something else for this game meanwhile.
+        if st.busy.lock().unwrap().contains_key(g.id) {
+            return;
+        }
+        let dir = st.checkout(g);
+        let script = dir.join(g.stop_script);
+        if !script.is_file() {
+            return;
+        }
+        let mut cmd = procs::powershell_file(&script, &[], &path_env);
+        cmd.current_dir(&dir);
+        match procs::stream(cmd, |l| log(l)) {
+            Ok(out) if out.code == 0 => log("Game closed; servers stopped."),
+            Ok(_) | Err(_) => log("⚠ The game closed but the stop script reported a problem. Use Stop servers."),
+        }
+    });
 }
 
 fn run_action(ctx: &Ctx, g: &'static GameDef, action: &str, opts: &StartOpts) -> Result<Outcome, String> {
@@ -517,6 +577,8 @@ async fn overview(st: State<'_, Shared>) -> Result<serde_json::Value, String> {
             default_root: st.default_root.display().to_string(),
             auto_update: cfg.auto_update,
             auto_set_aside: cfg.auto_set_aside,
+            // Existing installs count as chosen, so upgrades skip the first-startup step.
+            root_chosen: cfg.root_chosen || games.iter().any(|g| g.repo_status.installed),
             version: env!("CARGO_PKG_VERSION").into(),
         };
         serde_json::json!({ "games": games, "settings": settings, "setupBusy": st.busy.lock().unwrap().get("setup").cloned() })
@@ -556,42 +618,89 @@ fn set_client(st: State<'_, Shared>, game: String, path: String) -> Result<(), S
 }
 
 #[tauri::command]
-fn save_settings(
-    st: State<'_, Shared>,
-    auto_update: bool,
-    auto_set_aside: bool,
-    install_root: Option<String>,
-) -> Result<(), String> {
-    if !st.busy.lock().unwrap().is_empty() && install_root.is_some() {
-        return Err("Wait for running tasks to finish before moving the install folder.".into());
-    }
-    let new_root = install_root.map(PathBuf::from);
-    if let Some(root) = &new_root {
-        let old = st.install_root();
-        if root != &old {
-            std::fs::create_dir_all(root).map_err(|e| format!("Can't use that folder: {e}"))?;
-            for g in games::GAMES {
-                let (from, to) = (old.join(g.id), root.join(g.id));
-                if git::is_repo(&from) {
-                    if to.exists() {
-                        return Err(format!("{} already exists in the new folder.", g.id));
-                    }
-                    std::fs::rename(&from, &to).map_err(|e| {
-                        format!("Couldn't move {} ({e}). Moving between drives isn't supported; move the folder yourself, then pick it again.", g.id)
-                    })?;
-                }
-            }
-        }
-    }
+fn save_settings(st: State<'_, Shared>, auto_update: bool, auto_set_aside: bool) -> Result<(), String> {
     {
         let mut cfg = st.config.lock().unwrap();
         cfg.auto_update = auto_update;
         cfg.auto_set_aside = auto_set_aside;
-        if let Some(root) = new_root {
-            cfg.install_root = if root == st.default_root { None } else { Some(root) };
-        }
     }
     st.save()
+}
+
+/// First startup: set where the servers will be cloned. Only while nothing is installed;
+/// after that the folder is changed with Move.
+#[tauri::command]
+fn choose_install_root(st: State<'_, Shared>, path: Option<String>) -> Result<(), String> {
+    let root = path.map(PathBuf::from).unwrap_or_else(|| st.default_root.clone());
+    if games::GAMES.iter().any(|g| git::is_repo(&st.checkout(g))) {
+        return Err("Servers are already installed. Use Move in Settings to change the folder.".into());
+    }
+    std::fs::create_dir_all(&root).map_err(|e| format!("Can't use that folder: {e}"))?;
+    {
+        let mut cfg = st.config.lock().unwrap();
+        cfg.install_root = if root == st.default_root { None } else { Some(root) };
+        cfg.root_chosen = true;
+    }
+    st.save()
+}
+
+/// Move every installed server (with its saves, logs and builds) to a new folder, on
+/// any drive. Uses robocopy /MOVE, which copies then deletes and survives large trees.
+#[tauri::command]
+fn move_install_root(app: AppHandle, path: String) -> Result<(), String> {
+    let st: Shared = app.state::<Shared>().inner().clone();
+    if !st.busy.lock().unwrap().is_empty() {
+        return Err("Wait for running tasks to finish first.".into());
+    }
+    let new_root = PathBuf::from(path.trim());
+    let old_root = st.install_root();
+    let norm = |p: &Path| p.display().to_string().trim_end_matches(['\\', '/']).to_ascii_lowercase();
+    let (n, o) = (norm(&new_root), norm(&old_root));
+    if n == o {
+        return Err("That's already the server folder.".into());
+    }
+    if n.starts_with(&format!("{o}\\")) || o.starts_with(&format!("{n}\\")) {
+        return Err("Pick a folder that isn't inside the current one (or the other way around).".into());
+    }
+    for g in games::GAMES {
+        let to = new_root.join(g.id);
+        if to.exists() && std::fs::read_dir(&to).map(|mut d| d.next().is_some()).unwrap_or(false) {
+            return Err(format!("{} already has a non-empty {} folder.", new_root.display(), g.id));
+        }
+    }
+    spawn_task(app, "move", "Moving server files", move |ctx| {
+        for g in games::GAMES {
+            ensure_closed(ctx, g)?;
+        }
+        std::fs::create_dir_all(&new_root).map_err(|e| format!("Can't use that folder: {e}"))?;
+        for g in games::GAMES {
+            let from = old_root.join(g.id);
+            if !from.exists() {
+                continue;
+            }
+            // Servers hold their executables open; stop them before moving.
+            let _ = step_stop(ctx, g);
+            ctx.phase("move", &format!("Moving {}", g.title));
+            let to = new_root.join(g.id);
+            let mut cmd = procs::command("robocopy.exe", &ctx.path_env);
+            cmd.arg(&from).arg(&to).args(["/E", "/MOVE", "/COPY:DAT", "/DCOPY:DAT", "/R:2", "/W:1", "/NP", "/NDL", "/NJH", "/NJS"]);
+            let out = procs::stream(cmd, |l| ctx.log(l))?;
+            // robocopy: 0-7 success (copied/extra/mismatch info), 8+ failure.
+            if out.code >= 8 || out.code < 0 {
+                return Err(format!("Moving {} failed (robocopy {}). Nothing was deleted that wasn't copied; check the log.", g.title, out.code));
+            }
+            if from.exists() {
+                let _ = std::fs::remove_dir_all(&from);
+            }
+        }
+        {
+            let mut cfg = ctx.st.config.lock().unwrap();
+            cfg.install_root = if new_root == ctx.st.default_root { None } else { Some(new_root.clone()) };
+            cfg.root_chosen = true;
+        }
+        ctx.st.save()?;
+        Ok(Outcome::Done(format!("Server files moved to {}.", new_root.display())))
+    })
 }
 
 #[tauri::command]
@@ -655,6 +764,7 @@ fn artwork(app: AppHandle, st: State<'_, Shared>, game: String) -> Result<Vec<Ar
     let local = local_art_dir(g.id);
     let _ = std::fs::create_dir_all(&local);
     let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for dir in [st.checkout(g).join(g.art_dir), local] {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         let _ = app.asset_protocol_scope().allow_directory(&dir, false);
@@ -674,7 +784,14 @@ fn artwork(app: AppHandle, st: State<'_, Shared>, game: String) -> Result<Vec<Ar
                 Some((id, rest)) if id.chars().all(|c| c.is_ascii_digit()) => rest.replace('_', " "),
                 _ => stem.replace('_', " "),
             };
-            out.push(Artwork { path: p.display().to_string(), name });
+            // The same file in the checkout and the personal folder shows once.
+            let key = p.file_name().map(|f| f.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+            if g.art_exclude.iter().any(|x| key.starts_with(x)) {
+                continue;
+            }
+            if seen.insert(key) {
+                out.push(Artwork { path: p.display().to_string(), name });
+            }
         }
     }
     Ok(out)
@@ -750,6 +867,8 @@ pub fn run() {
             install_prereq,
             validate_client,
             artwork,
+            choose_install_root,
+            move_install_root,
             artwork_folder,
             self_update_status,
             self_update_check,

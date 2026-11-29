@@ -221,6 +221,10 @@ export function glass(node: HTMLElement, config: Partial<LiquidGlassConfig> = {}
     const entry = acquireFilter(key, w, h, radius, pageW, pageH, cfg);
     currentKey = key;
     node.style.backdropFilter = `url(#${entry.id})`;
+    // The filter region extends past the box (so edge pixels can sample outside it),
+    // and Chromium paints that filtered backdrop as a rectangle: square, darker
+    // corners show outside the rounded border. Clip it to the element's own shape.
+    node.style.clipPath = `inset(0 round ${radius}px)`;
   };
   const schedule = () => {
     cancelAnimationFrame(frame);
@@ -247,6 +251,7 @@ export function glass(node: HTMLElement, config: Partial<LiquidGlassConfig> = {}
       cancelAnimationFrame(frame);
       releaseFilter(currentKey);
       currentKey = null;
+      node.style.clipPath = '';
     },
   };
 }

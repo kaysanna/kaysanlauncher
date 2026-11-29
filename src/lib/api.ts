@@ -37,6 +37,7 @@ export interface GameStatus {
   repo_status: RepoStatus;
   changes: Commit[];
   needs_build: boolean;
+  build_secs: number | null;
   last_checked: number | null;
   running: boolean;
   busy: string | null;
@@ -51,6 +52,7 @@ export interface Settings {
   default_root: string;
   auto_update: boolean;
   auto_set_aside: boolean;
+  root_chosen: boolean;
   version: string;
 }
 
@@ -104,8 +106,9 @@ const realApi = {
   start: (game: string, action: Action, opts?: { switch_revision?: boolean; branch?: string }) =>
     invoke<void>('start', { game, action, opts: opts ?? null }),
   setClient: (game: string, path: string) => invoke<void>('set_client', { game, path }),
-  saveSettings: (autoUpdate: boolean, autoSetAside: boolean, installRoot: string | null) =>
-    invoke<void>('save_settings', { autoUpdate, autoSetAside, installRoot }),
+  saveSettings: (autoUpdate: boolean, autoSetAside: boolean) => invoke<void>('save_settings', { autoUpdate, autoSetAside }),
+  chooseInstallRoot: (path: string | null) => invoke<void>('choose_install_root', { path }),
+  moveInstallRoot: (path: string) => invoke<void>('move_install_root', { path }),
   prereqs: () => invoke<Prereq[]>('get_prereqs'),
   installPrereq: (id: string) => invoke<void>('install_prereq', { id }),
   onTask: (fn: (e: TaskEvent) => void) => listen<TaskEvent>('task', (e) => fn(e.payload)),
@@ -124,11 +127,13 @@ const previewApi: typeof realApi = {
   start: async () => {},
   setClient: async () => {},
   saveSettings: async () => {},
+  chooseInstallRoot: async () => {},
+  moveInstallRoot: async () => {},
   prereqs: async () => structuredClone(mockPrereqs),
   installPrereq: async () => {},
   onTask: noop as any,
   onLog: noop as any,
-  artwork: async () => [{ path: '/preview-art.png', name: 'Preview' }],
+  artwork: async () => Array.from({ length: 8 }, (_, i) => ({ path: `/preview-art.png?${i}`, name: "Metsa" })),
   artworkFolder: async () => '',
   updateStatus: async () => ({ phase: 'ready', text: 'Update downloaded — Restart now to apply', version: 'v0.2.0', progress: 1 }),
   updateCheck: async () => {},

@@ -15,6 +15,9 @@ pub struct GameCfg {
     /// Branch name -> commit that was last built successfully.
     #[serde(default)]
     pub built: HashMap<String, String>,
+    /// Seconds the last successful build took (paces the progress bar).
+    #[serde(default)]
+    pub build_secs: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -27,13 +30,16 @@ pub struct Config {
     /// Azurepro: set aside official-launcher downloads without asking each time.
     #[serde(default)]
     pub auto_set_aside: bool,
+    /// The player confirmed where server files go (first-startup step).
+    #[serde(default)]
+    pub root_chosen: bool,
     #[serde(default)]
     pub games: HashMap<String, GameCfg>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { install_root: None, auto_update: true, auto_set_aside: false, games: HashMap::new() }
+        Config { install_root: None, auto_update: true, auto_set_aside: false, root_chosen: false, games: HashMap::new() }
     }
 }
 
