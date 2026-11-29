@@ -170,6 +170,20 @@ pub fn fresh_path(extra_first: &[&Path]) -> String {
     parts.join(";")
 }
 
+/// Names of running processes whose executable lives under `dir` (e.g. a server
+/// started from a checkout).
+pub fn running_under(dir: &Path, path_env: &str) -> Vec<String> {
+    let mut c = command("powershell.exe", path_env);
+    let d = dir.display().to_string().replace('\x27', "''");
+    c.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        &format!("Get-Process | Where-Object {{ $_.Path -and $_.Path.StartsWith('{d}', [StringComparison]::OrdinalIgnoreCase) }} | ForEach-Object {{ $_.ProcessName }}"),
+    ]);
+    capture(&mut c).map(|o| o.stdout.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()).unwrap_or_default()
+}
+
 /// Whether a process with this image name is running.
 pub fn is_running(image: &str, path_env: &str) -> bool {
     let mut c = command("tasklist.exe", path_env);

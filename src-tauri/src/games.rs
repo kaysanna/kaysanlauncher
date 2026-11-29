@@ -43,6 +43,11 @@ pub struct GameDef {
     /// File-name prefixes (lower case) of artwork never shown: male characters are
     /// excluded from backgrounds.
     pub art_exclude: &'static [&'static str],
+    /// The live save the server reads, relative to the checkout. It exists only after
+    /// the game has been launched and logged into once.
+    pub save_file: &'static str,
+    /// The TC standard save shipped with the launcher, swapped in on request.
+    pub tc_save: &'static [u8],
 }
 
 pub const GAMES: &[GameDef] = &[
@@ -66,6 +71,8 @@ pub const GAMES: &[GameDef] = &[
         play_has_switch_revision: true,
         art_dir: r"server\client-patch\en-patch\assets\launcher\backgrounds",
         art_exclude: &["199002_"], // Starborn B (male main character)
+        save_file: r"server\saves\active.bin",
+        tc_save: include_bytes!("../assets/tc/azurepro-active.bin"),
     },
     GameDef {
         id: "kaysanrooms",
@@ -92,6 +99,8 @@ pub const GAMES: &[GameDef] = &[
             "1081_", "1111_", "1121_", "1141_", "1161_", "1201_", "1271_", "1291_", "1421_", "1441_",
             "1471_", "1531_", "1631_", "1551_pyrois_male",
         ],
+        save_file: r"runtime\Persistent\LocalStorage\USD_666.bin",
+        tc_save: include_bytes!("../assets/tc/kaysanrooms-USD_666.bin"),
     },
 ];
 
