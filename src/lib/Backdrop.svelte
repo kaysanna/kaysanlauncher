@@ -2,10 +2,9 @@
   // Character artwork behind the glass: Azurepro tuning art / kaysanrooms mindscape art.
   // Two stacked layers crossfade so a change never flashes the flat page. Which images
   // show, and for how long, comes from the per-game choices in Settings.
-  import { convertFileSrc } from '@tauri-apps/api/core';
-  import { api, type Artwork } from './api';
-  import { inTauri } from './mock';
+  import type { Artwork } from './api';
   import { artPrefs, isShown } from './artprefs.svelte';
+  import { artworkFor, artSrc } from './art';
 
   let { game, enabled = true, current = $bindable(null) }: { game: string; enabled?: boolean; current?: string | null } = $props();
 
@@ -28,7 +27,7 @@
   }
 
   function show(a: Artwork) {
-    const src = inTauri ? convertFileSrc(a.path) : a.path;
+    const src = artSrc(a.path);
     const img = new Image();
     img.onload = () => {
       const back = front === 0 ? 1 : 0;
@@ -53,8 +52,7 @@
     layers = [null, null];
     if (!on) return;
     let cancelled = false;
-    api
-      .artwork(id)
+    artworkFor(id)
       .then((list) => {
         if (!cancelled) all = shuffle(list);
       })

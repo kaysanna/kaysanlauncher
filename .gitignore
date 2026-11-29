@@ -14,5 +14,4 @@ vite.config.ts.timestamp-*
 *.key
 !*.key.pub
 /publish/
-/static/preview-art.png
 /review/
