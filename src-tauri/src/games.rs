@@ -40,12 +40,11 @@ pub struct GameDef {
     /// Folder of background artwork inside the checkout. The art stays in the server
     /// repo (user-supplied, owned by its rights holders); the launcher only displays it.
     pub art_dir: &'static str,
-    /// File-name prefixes (lower case) of artwork never shown: male characters are
-    /// excluded from backgrounds.
-    pub art_exclude: &'static [&'static str],
     /// The live save the server reads, relative to the checkout. It exists only after
     /// the game has been launched and logged into once.
     pub save_file: &'static str,
+    /// Ports the servers listen on (number, is UDP); cleared before launching.
+    pub ports: &'static [(u16, bool)],
     /// The TC standard save shipped with the launcher, swapped in on request.
     pub tc_save: &'static [u8],
 }
@@ -70,21 +69,22 @@ pub const GAMES: &[GameDef] = &[
         build_takes_client: true,
         play_has_switch_revision: true,
         art_dir: r"server\client-patch\en-patch\assets\launcher\backgrounds",
-        art_exclude: &["199002_"], // Starborn B (male main character)
         save_file: r"server\saves\active.bin",
+        // cdnsv and gamesv (server\scripts\play.ps1)
+        ports: &[(20001, false), (20002, false)],
         tc_save: include_bytes!("../assets/tc/azurepro-active.bin"),
     },
     GameDef {
         id: "kaysanrooms",
         title: "kaysanrooms",
-        subtitle: "CNBetaWin 3.4.5 client",
+        subtitle: "CNBetaWin {version} client",
         repo: "https://gitlab.com/na-group9403544/kaysanrooms.git",
         branches: &[
             Branch { name: "main", label: "Main", note: "Voice-pack downloads off" },
             Branch { name: "kaysanroomswithparse", label: "Audio", note: "Voice packs and combat parser" },
         ],
         client_marker: "ZenlessZoneZeroBeta.exe",
-        client_hint: "The CNBetaWin3.4.5 folder that contains ZenlessZoneZeroBeta.exe",
+        client_hint: "The CNBetaWin{version} folder that contains ZenlessZoneZeroBeta.exe",
         process_name: "ZenlessZoneZeroBeta.exe",
         build_script: r"scripts\build.ps1",
         play_script: r"scripts\Play.ps1",
@@ -94,12 +94,9 @@ pub const GAMES: &[GameDef] = &[
         build_takes_client: false,
         play_has_switch_revision: false,
         art_dir: r"assets\launcher\backgrounds",
-        // Male agents (gender 1 in AvatarBaseTemplateTb) and the male Proxy variant.
-        art_exclude: &[
-            "1081_", "1111_", "1121_", "1141_", "1161_", "1201_", "1271_", "1291_", "1421_", "1441_",
-            "1471_", "1531_", "1631_", "1551_pyrois_male",
-        ],
         save_file: r"runtime\Persistent\LocalStorage\USD_666.bin",
+        // dispatch, SDK and asset mirror (TCP); game and control (UDP) - scripts\Start-Services.ps1
+        ports: &[(12401, false), (20100, false), (18080, false), (20501, true), (15810, true)],
         tc_save: include_bytes!("../assets/tc/kaysanrooms-USD_666.bin"),
     },
 ];

@@ -12,7 +12,7 @@
   import type { Artwork } from '$lib/api';
   import azIcon from '$lib/icons/az.png';
   import ksIcon from '$lib/icons/ks.png';
-  import { api, type Overview, type GameStatus, type Prereq, type Action, type UpdateStatus } from '$lib/api';
+  import { api, type Overview, type GameStatus, type Prereq, type Action, type UpdateStatus, type StartOpts } from '$lib/api';
   import { inTauri } from '$lib/mock';
 
   type View = 'game' | 'setup' | 'settings';
@@ -38,6 +38,8 @@
   // Current phase per task key, and when it began, for the progress bar.
   let phaseInfo = $state<Record<string, { phase: string; since: number } | null>>({});
   let now = $state(Date.now());
+  // Real progress reported by the backend (client downloads, extracting, patching).
+  let taskProg = $state<Record<string, { pct: number; detail: string | null } | null>>({});
   // Typical first-build times measured on a mid-range PC; replaced by this PC's own
   // last build time once one has finished. Used only to pace the bar, never shown.
   const TYPICAL_BUILD_SECS: Record<string, number> = { azurepro: 140, kaysanrooms: 55 };
@@ -45,6 +47,11 @@
   function progress(g: GameStatus): number | null {
     const info = phaseInfo[g.id];
     if (!info) return null;
+    if (info.phase.startsWith('client-')) {
+      const tp = taskProg[g.id];
+      if (tp) return Math.floor(tp.pct);
+      return info.phase === 'client-prepare' ? null : 0;
+    }
     if (info.phase === 'download') {
       const lines = (logs[g.id] ?? []).slice(-6).reverse();
       for (const l of lines) {
@@ -127,7 +134,7 @@
     if (showLog && key === selected) tick().then(() => logEl?.scrollTo({ top: logEl.scrollHeight }));
   }
 
-  async function run(g: GameStatus, action: Action, opts?: { switch_revision?: boolean; branch?: string }) {
+  async function run(g: GameStatus, action: Action, opts?: StartOpts) {
     try {
       logs[g.id] = [...(logs[g.id] ?? []), `── ${new Date().toLocaleTimeString()} · ${action} ──`];
       await api.start(g.id, action, opts);
@@ -163,6 +170,13 @@
     if (g.busy) return { label: phases[g.id] ?? g.busy, busy: true, act: () => {} };
     if (g.running) return { label: 'Playing', busy: false, disabled: true, act: () => {} };
     if (missingRequired.length) return { label: 'Finish setup', act: () => (view = 'setup') };
+    // An older client than the server needs comes first, whether or not the server
+    // is installed: patch it, or install a fresh client somewhere else.
+    const cu = g.client_update;
+    if (g.client_ok && cu?.state === 'patch') {
+      return { label: 'Update client', act: () => askClientUpdate(g), alt: cu.full_bytes ? { label: 'Install new client', act: () => askFullClient(g) } : undefined };
+    }
+    if (g.client_ok && cu?.state === 'full') return { label: 'Install new client', act: () => askFullClient(g) };
     if (!r.installed) return { label: 'Install', act: () => run(g, 'install') };
     if (!g.client_ok) return { label: 'Choose game folder', act: () => chooseClient(g) };
     const autoUpdate = ov?.settings.auto_update ?? true;
@@ -217,6 +231,49 @@
       return;
     }
     run(g, 'switch', { branch: name });
+  }
+
+  const gib = (b: number) => `${(b / 1024 ** 3).toFixed(2)} GiB`;
+  const CANCELLABLE = ['client-download', 'client-verify', 'client-extract'];
+
+  function askClientUpdate(g: GameStatus) {
+    clientMenu = false;
+    const cu = g.client_update;
+    if (!cu) return;
+    confirm = {
+      title: `Update the game client to ${cu.required}?`,
+      body: `Downloads the ${cu.steps.join(', ')} update (${gib(cu.patch_bytes)}) and applies it to ${g.client_path}. The game and servers are closed first and read-only game files are made writable. The update file is deleted once it's applied, and a stopped download resumes where it left off.`,
+      okLabel: 'Update game',
+      run: () => run(g, 'client_update'),
+    };
+  }
+
+  async function askFullClient(g: GameStatus) {
+    clientMenu = false;
+    const cu = g.client_update;
+    if (!cu?.full_bytes) return;
+    const picked = await pickFolder({ directory: true, title: `Where should the ${cu.full_version} client go?` });
+    if (typeof picked !== 'string') return;
+    confirm = {
+      title: `Download the full ${cu.full_version} client?`,
+      body: `Downloads ${gib(cu.full_bytes)} into ${picked} and extracts it there, so about ${gib(cu.full_bytes * 2)} of free space is needed until the download is deleted after extracting. The new folder becomes this game's folder. You can cancel and resume later.`,
+      okLabel: 'Download',
+      run: () => run(g, 'client_full', { dest: picked }),
+    };
+  }
+
+  const clientOutdated = (g: GameStatus) =>
+    g.client_ok && (g.client_update?.state === 'patch' || g.client_update?.state === 'full');
+
+  let clientMenu = $state(false);
+  // Opens below a button near the top, above one in the action bar.
+  let clientMenuPos = $state<{ x: number; top?: number; bottom?: number }>({ x: 0 });
+  function toggleClientMenu(btn: HTMLElement) {
+    if (clientMenu) { clientMenu = false; return; }
+    const r = btn.getBoundingClientRect();
+    const x = Math.max(12, Math.min(window.innerWidth - 312, r.left + r.width / 2 - 150));
+    clientMenuPos = r.top > window.innerHeight / 2 ? { x, bottom: window.innerHeight - r.top + 12 } : { x, top: r.bottom + 8 };
+    clientMenu = true;
   }
 
   async function saveSettings(patch: Partial<{ auto_update: boolean; auto_set_aside: boolean }>) {
@@ -315,12 +372,20 @@
         if (e.key === 'move') moving = e.state === 'running';
         if (e.state === 'running') {
           if (e.message) phases[e.key] = e.message;
-          if (e.phase && phaseInfo[e.key]?.phase !== e.phase) phaseInfo[e.key] = { phase: e.phase, since: Date.now() };
+          if (e.phase && phaseInfo[e.key]?.phase !== e.phase) {
+            phaseInfo[e.key] = { phase: e.phase, since: Date.now() };
+            taskProg[e.key] = null;
+          }
+          if (e.progress !== null && e.progress !== undefined) {
+            taskProg[e.key] = { pct: e.progress, detail: e.detail };
+            return; // progress ticks don't need a full refresh
+          }
           refresh();
           return;
         }
         phases[e.key] = null;
         phaseInfo[e.key] = null;
+        taskProg[e.key] = null;
         const quiet = silent.delete(e.key) && e.state === 'done';
         if (e.key === 'setup') refreshPrereqs();
         if (e.state === 'done' && !quiet) toast('ok', e.message ?? 'Done.');
@@ -351,7 +416,10 @@
     api.onUpdate((s) => (upd = s)).then((u) => unsub.push(u));
     api.updateStatus().then((s) => (upd = s)).catch(() => {});
     refreshPrereqs().then(() => {
-      if (prereqs.some((p) => p.required && !p.ok)) view = 'setup';
+      // First launch on this PC, or a required tool is missing: start on Setup.
+      const firstTime = load('setup-seen', '0') !== '1';
+      if (firstTime || prereqs.some((p) => p.required && !p.ok)) view = 'setup';
+      remember('setup-seen', '1');
     });
     const poll = setInterval(refresh, 5000);
     const clock = setInterval(() => { if (Object.values(phaseInfo).some(Boolean)) now = Date.now(); }, 250);
@@ -368,6 +436,17 @@
     if (showLog) tick().then(() => logEl?.scrollTo({ top: logEl.scrollHeight }));
   });
 </script>
+
+<svelte:window
+  onpointerdown={(e) => {
+    // Menus close on a click anywhere else.
+    const t = e.target as HTMLElement | null;
+    if (t?.closest(".save-menu, .save-anchor, [data-menu-toggle]")) return;
+    saveMenu = false;
+    clientMenu = false;
+  }}
+  onkeydown={(e) => { if (e.key === "Escape") { saveMenu = false; clientMenu = false; } }}
+/>
 
 <div class="app liquid-glass-backdrop" data-game={selected}>
   {#key `${selected}:${artKey}:${game?.repo_status.installed ?? false}`}
@@ -460,7 +539,7 @@
         </section>
       {:else if view === 'setup'}
         <!-- setup -->
-        <section class="page">
+        <section class="page setup-page">
           <h1>Setup</h1>
           <p class="lead">The servers are built from source on this PC, so a few free tools are needed. Each one installs with one click.</p>
           <div class="prereq-list liquid-glass" use:glass={{ blurRadius: 9 }}>
@@ -484,7 +563,7 @@
           {#if ov.setupBusy}
             <div class="setup-progress"><span class="spinner"></span>{phases['setup'] ?? ov.setupBusy}</div>
           {/if}
-          <div class="row gap">
+          <div class="row gap setup-actions">
             <button class="btn ghost" onclick={refreshPrereqs}>Check again</button>
             {#if !missingRequired.length}<button class="btn" onclick={() => (view = 'game')}>Continue</button>{/if}
           </div>
@@ -678,6 +757,22 @@
                   Choose game folder
                 </button>
               {/if}
+              {#if g.client_update && !clientOutdated(g)}
+                {@const cu = g.client_update}
+                <button class="info-chip" class:on={clientMenu} data-menu-toggle title="Game client" onclick={(e) => toggleClientMenu(e.currentTarget)}>
+                  {#if g.client_ok && cu.state === 'current'}
+                    <!-- up to date -->
+                    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M8 12.5l2.7 2.7L16 9.8" /></svg>
+                  {:else if !g.client_ok}
+                    <svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14" /></svg>
+                  {:else}
+                    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M12 8v5M12 16v.01" /></svg>
+                  {/if}
+                  {#if !g.client_ok}Get the game
+                  {:else if cu.version}Client {cu.version}
+                  {:else}Client version unknown{/if}
+                </button>
+              {/if}
               {#if g.changes.length}
                 <div class="whatsnew-anchor">
                   <button class="info-chip" class:accent-chip={g.changes.filter((c) => c.incoming).length > 0} onclick={() => (whatsNewOpen = !whatsNewOpen)}>
@@ -727,7 +822,7 @@
                   <div class="card-label">Game folder</div>
                   {#if g.client_path}
                     <div class="card-value path" title={g.client_path}>{g.client_path}</div>
-                    <div class="card-sub">{g.client_ok ? 'Found ' + g.client_marker : g.client_marker + ' is missing here'}</div>
+                    <div class="card-sub">{g.client_ok ? (g.client_update?.version ? `Client ${g.client_update.version}${g.client_update.state === 'patch' || g.client_update.state === 'full' ? ` · update to ${g.client_update.required}` : ''}` : 'Found ' + g.client_marker) : g.client_marker + ' is missing here'}</div>
                   {:else}
                     <div class="card-value">Not set</div>
                     <div class="card-sub">{g.client_hint}.</div>
@@ -735,6 +830,7 @@
                   <div class="card-foot">
                     <button class="link" onclick={() => chooseClient(g)}>{g.client_path ? 'Change' : 'Choose folder'}</button>
                     {#if g.client_path}<button class="link" onclick={() => openPath(g.client_path!).catch((e) => toast('error', String(e)))}>Open</button>{/if}
+                    {#if g.client_update}<button class="link" data-menu-toggle onclick={(e) => toggleClientMenu(e.currentTarget)}>Game client</button>{/if}
                   </div>
                 </div>
               </div>
@@ -766,7 +862,11 @@
             {#if g.busy}
               {@const pct = progress(g)}
               <div class="activity-line"><span class="spinner"></span>{phases[g.id] ?? g.busy}{#if pct !== null}<span class="pct">{pct}%</span>{/if}</div>
-              <div class="activity-tail mono">{(logs[g.id] ?? []).at(-1) ?? ''}</div>
+              {#if taskProg[g.id]?.detail}
+                <div class="activity-tail mono">{taskProg[g.id]?.detail}{#if CANCELLABLE.includes(phaseInfo[g.id]?.phase ?? '')} · <button class="link inline" onclick={() => api.cancelTask(g.id)}>Cancel</button>{/if}</div>
+              {:else}
+                <div class="activity-tail mono">{(logs[g.id] ?? []).at(-1) ?? ''}</div>
+              {/if}
               {#if pct !== null}
                 <div class="progress determinate" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={pct}><span style="width: {pct}%"></span></div>
               {:else}
@@ -777,6 +877,18 @@
             {:else if g.repo_status.dirty || g.repo_status.ahead > 0}
               <div class="activity-line warn-text">Server files don't match GitLab, so updates are paused.</div>
               <button class="link" onclick={() => askRepair(g)}>Repair</button>
+            {:else if clientOutdated(g)}
+              <!-- the client in the game folder is older than the server needs -->
+              {@const cu = g.client_update!}
+              <button class="client-notice" class:on={clientMenu} data-menu-toggle title="More options" onclick={(e) => toggleClientMenu(e.currentTarget)}>
+                {#if cu.state === 'patch'}
+                  <span class="activity-line">A {cu.steps.join(', ')} update is available ({gib(cu.patch_bytes)}).</span>
+                  <span class="activity-tail">Click <b>Update client</b> to download and apply it.</span>
+                {:else}
+                  <span class="activity-line">Your client is {cu.version}; the server needs {cu.required}.</span>
+                  <span class="activity-tail">There's no update from {cu.version}. Click <b>Install new client</b>.</span>
+                {/if}
+              </button>
             {:else if upd.phase === 'ready'}
               <!-- launcher update, shown where the status goes -->
               <button
@@ -836,10 +948,19 @@
             {/if}
           </div>
 
-          <button class="play liquid-glass" use:glass class:busy={p.busy} disabled={p.busy || p.disabled} onclick={p.act}>
-            {#if p.busy}<span class="spinner light"></span>{/if}
-            <span class="play-label">{p.busy ? 'Working…' : p.label}</span>
-          </button>
+          {#if p.alt}
+            <!-- two choices for an outdated client: patch this folder, or a fresh client -->
+            <div class="play play-split liquid-glass" use:glass>
+              <button class="split-half" onclick={p.act}>{p.label}</button>
+              <span class="split-divider" aria-hidden="true"></span>
+              <button class="split-half" onclick={p.alt.act}>{p.alt.label}</button>
+            </div>
+          {:else}
+            <button class="play liquid-glass" use:glass class:busy={p.busy} disabled={p.busy || p.disabled} onclick={p.act}>
+              {#if p.busy}<span class="spinner light"></span>{/if}
+              <span class="play-label">{p.busy ? 'Working…' : p.label}</span>
+            </button>
+          {/if}
         </section>
 
         {#if saveMenu}
@@ -855,6 +976,35 @@
             </button>
             <button class="menu-item" role="menuitem" disabled={!g.save.latest_backup || !!g.busy || g.running} onclick={() => askTcRestore(g)}>
               Swap back to my save
+            </button>
+            {#if g.running}<p class="save-note">Close the game first.</p>{/if}
+          </div>
+        {/if}
+
+        {#if clientMenu && g.client_update}
+          {@const cu = g.client_update}
+          <div class="save-menu client-menu liquid-glass-menu" role="menu" style="left: {clientMenuPos.x}px; {clientMenuPos.top !== undefined ? `top: ${clientMenuPos.top}px` : `bottom: ${clientMenuPos.bottom}px`}">
+            <div class="card-label">Game client</div>
+            <p class="save-state">
+              {#if !g.client_ok}No game folder chosen. The server needs the {cu.required} client.
+              {:else if cu.state === 'current'}Your client is {cu.version}, the version the server needs.
+              {:else if cu.state === 'patch'}Your client is {cu.version}. The server needs {cu.required}.
+              {:else if cu.state === 'full'}Your client is {cu.version}. There's no patch from it to {cu.required}, so the full client is needed.
+              {:else if cu.state === 'newer'}Your client is {cu.version}, newer than the {cu.required} the server supports.
+              {:else}The client version couldn't be read from this folder.{/if}
+            </p>
+            {#if cu.state === 'patch'}
+              <button class="menu-item" role="menuitem" disabled={!!g.busy || g.running} onclick={() => askClientUpdate(g)}>
+                Update to {cu.required} <span class="menu-size">{gib(cu.patch_bytes)}</span>
+              </button>
+            {/if}
+            {#if cu.full_bytes}
+              <button class="menu-item" role="menuitem" disabled={!!g.busy || g.running} onclick={() => askFullClient(g)}>
+                Download full {cu.full_version} client <span class="menu-size">{gib(cu.full_bytes)}</span>
+              </button>
+            {/if}
+            <button class="menu-item" role="menuitem" onclick={() => { clientMenu = false; chooseClient(g); }}>
+              {g.client_path ? 'Use a different game folder' : 'Choose game folder'}
             </button>
             {#if g.running}<p class="save-note">Close the game first.</p>{/if}
           </div>
@@ -892,6 +1042,7 @@
                 <div class="card-foot">
                   <button class="link" onclick={() => chooseClient(g)}>{g.client_path ? 'Change' : 'Choose folder'}</button>
                   {#if g.client_path}<button class="link" onclick={() => openPath(g.client_path!).catch((e) => toast('error', String(e)))}>Open</button>{/if}
+                  {#if g.client_update}<button class="link" data-menu-toggle onclick={(e) => toggleClientMenu(e.currentTarget)}>Game client</button>{/if}
                 </div>
               </div>
             </div>
@@ -954,7 +1105,13 @@
         {/if}
         <div class="row gap end">
           <button class="btn ghost" onclick={() => (confirm = null)}>Cancel</button>
-          <button class="btn" class:danger={c.danger} onclick={() => { const r = rememberChoice; confirm = null; c.run(r); }}>{c.okLabel}</button>
+          <button class="btn" class:danger={c.danger} onclick={() => {
+            // Take the action before closing: c follows confirm, so it's null afterwards.
+            const action = c.run;
+            const r = rememberChoice;
+            confirm = null;
+            action(r);
+          }}>{c.okLabel}</button>
         </div>
       </div>
     </div>

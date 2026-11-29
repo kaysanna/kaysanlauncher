@@ -401,3 +401,31 @@ button.info-chip:hover { border-color: color-mix(in srgb, var(--accent) 60%, tra
 .status-dot:hover .status-dot-label, .status-dot:focus-visible .status-dot-label { opacity: 1; transition-delay: 80ms; }
 .actionbar .update-pill { justify-self: center; align-self: center; max-width: 100%; overflow: hidden; text-overflow: ellipsis; height: 34px; padding: 0 16px; font-size: 13px; }
 .actionbar .activity:has(.update-pill) { align-items: center; }
+
+/* game client menu */
+.client-menu { width: 300px; }
+.menu-size { float: right; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
+.link.inline { padding: 0; font-size: inherit; font-family: inherit; }
+
+/* split CTA: one pill, two choices (update this client | install a new one) */
+.play.play-split.liquid-glass { min-width: 0; padding: 0; gap: 0; overflow: hidden; }
+.play-split:hover:not(:disabled) { transform: none; filter: none; }
+.split-half {
+  height: 100%; padding: 0 24px; border: 0; background: transparent; color: inherit;
+  font: inherit; font-size: 16px; white-space: nowrap; cursor: pointer; transition: background 140ms ease;
+}
+.split-half:hover { background: rgba(255, 255, 255, 0.14); }
+.split-half:active { background: rgba(0, 0, 0, 0.12); }
+.split-divider { width: 1px; align-self: stretch; margin: 14px 0; background: rgba(255, 255, 255, 0.4); }
+@media (max-width: 900px) { .split-half { padding: 0 16px; font-size: 14px; } }
+.client-notice { display: flex; flex-direction: column; align-items: center; gap: 2px; max-width: 100%; padding: 4px 12px; border: 0; border-radius: 12px; background: none; font: inherit; color: inherit; cursor: pointer; }
+.client-notice .activity-line { color: var(--accent-2); font-weight: 600; }
+.client-notice .activity-tail b { color: var(--glass-page-fg); font-weight: 600; }
+.client-notice:hover, .client-notice.on { background: rgba(128, 128, 128, 0.14); }
+
+/* setup: centred column */
+.setup-page { margin: 0 auto; width: 100%; align-items: center; text-align: center; }
+.setup-page > h1, .setup-page > .lead { text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6), 0 0 18px rgba(0, 0, 0, 0.35); }
+.setup-page > .lead { max-width: 620px; }
+.setup-page .prereq-list, .setup-page .mini-log { width: 100%; text-align: left; }
+.setup-page .setup-actions { justify-content: center; }
