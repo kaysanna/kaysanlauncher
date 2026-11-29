@@ -1,4 +1,6 @@
+mod clients;
 mod config;
+mod conpty;
 mod games;
 mod git;
 mod prereqs;
@@ -27,6 +29,10 @@ pub struct AppState {
     /// Game id -> unix ms of the last successful fetch.
     checked: Mutex<HashMap<String, u64>>,
     path_cache: Mutex<Option<(std::time::Instant, String)>>,
+    /// Client download index (GitHub copy once fetched, built-in copy until then).
+    index: Mutex<clients::Index>,
+    /// Task keys asked to stop (long downloads check this).
+    cancel: Mutex<std::collections::HashSet<String>>,
 }
 
 type Shared = Arc<AppState>;
@@ -63,6 +69,17 @@ impl AppState {
         *cache = Some((std::time::Instant::now(), p.clone()));
         p
     }
+    fn client_path(&self, g: &GameDef) -> Option<String> {
+        self.config.lock().unwrap().games.get(g.id).and_then(|c| c.client_path.clone())
+    }
+    fn game_index(&self, g: &GameDef) -> Option<clients::GameIndex> {
+        self.index.lock().unwrap().games.get(g.id).cloned()
+    }
+    fn refresh_index(&self) {
+        if let Ok(i) = clients::fetch_index() {
+            *self.index.lock().unwrap() = i;
+        }
+    }
     fn forget_path(&self) {
         *self.path_cache.lock().unwrap() = None;
     }
@@ -78,7 +95,7 @@ fn now_ms() -> u64 {
 struct GameStatus {
     id: &'static str,
     title: &'static str,
-    subtitle: &'static str,
+    subtitle: String,
     repo: &'static str,
     branches: Vec<games::Branch>,
     path: String,
@@ -93,8 +110,10 @@ struct GameStatus {
     busy: Option<String>,
     client_path: Option<String>,
     client_ok: bool,
-    client_hint: &'static str,
+    client_hint: String,
     client_marker: &'static str,
+    /// Game client version vs what the server needs; None for games without an index entry.
+    client_update: Option<clients::ClientUpdate>,
 }
 
 #[derive(Serialize)]
@@ -124,10 +143,13 @@ fn status_of(st: &AppState, g: &'static GameDef, path_env: &str) -> GameStatus {
     let needs_build = repo_status.installed && !build_current(st, g, &dir, &branch, path_env);
     let installed = repo_status.installed;
     let client_path = st.config.lock().unwrap().games.get(g.id).and_then(|c| c.client_path.clone());
+    let gi = st.game_index(g);
+    // "{version}" in the labels is the client version the server needs, from the index.
+    let fill = |s: &str| s.replace("{version}", gi.as_ref().map(|i| i.current.as_str()).unwrap_or(""));
     GameStatus {
         id: g.id,
         title: g.title,
-        subtitle: g.subtitle,
+        subtitle: fill(g.subtitle),
         repo: g.repo,
         branches: g.branches.to_vec(),
         path: dir.display().to_string(),
@@ -143,8 +165,11 @@ fn status_of(st: &AppState, g: &'static GameDef, path_env: &str) -> GameStatus {
         running: installed && procs::is_running(g.process_name, path_env),
         busy: st.busy.lock().unwrap().get(g.id).cloned(),
         client_ok: client_ok(g, client_path.as_deref()),
+        client_update: gi.as_ref().map(|gi| {
+            clients::assess(gi, client_path.as_deref().filter(|c| client_ok(g, Some(c))).map(Path::new))
+        }),
         client_path,
-        client_hint: g.client_hint,
+        client_hint: fill(g.client_hint),
         client_marker: g.client_marker,
     }
 }
@@ -158,6 +183,10 @@ struct TaskEvent {
     state: &'static str,
     phase: Option<String>,
     message: Option<String>,
+    /// 0-100 when the task reports real progress (downloads, patching).
+    progress: Option<f64>,
+    /// e.g. "1.20 / 2.85 GiB · 24.0 MB/s"
+    detail: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -188,8 +217,27 @@ impl Ctx {
                 state: "running",
                 phase: Some(phase.into()),
                 message: Some(message.into()),
+                progress: None,
+                detail: None,
             },
         );
+    }
+    fn progress(&self, phase: &str, message: &str, pct: f64, detail: String) {
+        let _ = self.app.emit(
+            "task",
+            TaskEvent {
+                key: self.key.clone(),
+                action: self.action.clone(),
+                state: "running",
+                phase: Some(phase.into()),
+                message: Some(message.into()),
+                progress: Some(pct.clamp(0.0, 100.0)),
+                detail: Some(detail),
+            },
+        );
+    }
+    fn cancelled(&self) -> bool {
+        self.st.cancel.lock().unwrap().contains(&self.key)
     }
     fn git(&self, dir: Option<&Path>, args: &[&str]) -> Result<(), String> {
         self.log(&format!("$ git {}", args.join(" ")));
@@ -226,6 +274,7 @@ fn spawn_task(
             return Err(format!("Already busy: {current}."));
         }
         busy.insert(key.to_string(), action.to_string());
+        st.cancel.lock().unwrap().remove(key);
     }
     let ctx = Ctx { app: app.clone(), st: st.clone(), key: key.into(), action: action.into(), path_env: String::new() };
     std::thread::spawn(move || {
@@ -233,7 +282,7 @@ fn spawn_task(
         ctx.path_env = ctx.st.path_env();
         let _ = ctx.app.emit(
             "task",
-            TaskEvent { key: ctx.key.clone(), action: ctx.action.clone(), state: "running", phase: None, message: None },
+            TaskEvent { key: ctx.key.clone(), action: ctx.action.clone(), state: "running", phase: None, message: None, progress: None, detail: None },
         );
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&ctx)))
             .unwrap_or_else(|_| Err("The launcher hit an internal error.".into()));
@@ -251,7 +300,7 @@ fn spawn_task(
         };
         let _ = ctx.app.emit(
             "task",
-            TaskEvent { key: ctx.key.clone(), action: ctx.action.clone(), state, phase: None, message: Some(message) },
+            TaskEvent { key: ctx.key.clone(), action: ctx.action.clone(), state, phase: None, message: Some(message), progress: None, detail: None },
         );
     });
     Ok(())
@@ -381,6 +430,28 @@ fn last_error(tail: &[String], fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
+/// Leftover servers (a crashed session, another checkout, an old mirror) can keep the
+/// ports busy and make the play script fail. Stop this checkout's servers the normal
+/// way first, then stop any private-server process still on the ports; another
+/// program on a port is reported, never killed.
+fn step_clear_ports(ctx: &Ctx, g: &GameDef) -> Result<(), String> {
+    let _ = step_stop(ctx, g);
+    let mut busy = Vec::new();
+    for owner in procs::clear_ports(g.ports, &ctx.path_env) {
+        match owner {
+            procs::PortOwner::Freed { port, name, pid } => ctx.log(&format!("Freed port {port}: stopped {name} (PID {pid})")),
+            procs::PortOwner::Busy { port, name, path } => {
+                ctx.log(&format!("Port {port} is used by {name} ({path})"));
+                busy.push(format!("{port} ({name})"));
+            }
+        }
+    }
+    if !busy.is_empty() {
+        return Err(format!("These ports are used by other programs: {}. Close them, then press Play again.", busy.join(", ")));
+    }
+    Ok(())
+}
+
 fn step_play(ctx: &Ctx, g: &'static GameDef, switch_revision: bool) -> Result<Outcome, String> {
     ensure_closed(ctx, g)?;
     let dir = ctx.st.checkout(g);
@@ -388,6 +459,8 @@ fn step_play(ctx: &Ctx, g: &'static GameDef, switch_revision: bool) -> Result<Ou
     let client = client
         .filter(|c| client_ok(g, Some(c)))
         .ok_or_else(|| format!("Choose your game folder first ({}).", g.client_marker))?;
+    ctx.phase("launch", "Clearing the server ports");
+    step_clear_ports(ctx, g)?;
     ctx.phase("launch", "Starting the servers and the game");
     let mut args = vec!["-ClientPath".to_string(), client];
     if g.play_has_switch_revision && (switch_revision || ctx.st.config.lock().unwrap().auto_set_aside) {
@@ -471,7 +544,7 @@ fn run_action(ctx: &Ctx, g: &'static GameDef, action: &str, opts: &StartOpts) ->
         ctx.st.save()?;
         return Ok(Outcome::Done("Branch selected. It downloads when you install.".into()));
     }
-    if !installed && !matches!(action, "install" | "launch") {
+    if !installed && !matches!(action, "install" | "launch" | "client_update" | "client_full") {
         return Err(format!("{} is not installed yet.", g.title));
     }
     match action {
@@ -481,6 +554,7 @@ fn run_action(ctx: &Ctx, g: &'static GameDef, action: &str, opts: &StartOpts) ->
             Ok(Outcome::Done(format!("{} is installed and built.", g.title)))
         }
         "check" => {
+            ctx.st.refresh_index();
             let s = step_fetch(ctx, g)?;
             Ok(Outcome::Done(if s.behind == 0 { "Up to date.".into() } else { format!("{} update(s) available.", s.behind) }))
         }
@@ -565,6 +639,8 @@ fn run_action(ctx: &Ctx, g: &'static GameDef, action: &str, opts: &StartOpts) ->
                 Ok(Outcome::Done("Your original save is back.".into()))
             }
         }
+        "client_update" => step_client_update(ctx, g),
+        "client_full" => step_client_full(ctx, g, opts.dest.as_deref()),
         "launch" => {
             step_install(ctx, g)?;
             let auto = ctx.st.config.lock().unwrap().auto_update;
@@ -585,6 +661,216 @@ fn run_action(ctx: &Ctx, g: &'static GameDef, action: &str, opts: &StartOpts) ->
     }
 }
 
+// ───────────────────────── game client ─────────────────────────
+
+fn transfer_detail(done: u64, total: u64, speed: f64) -> String {
+    let mut d = format!("{:.2} / {}", done as f64 / 1024f64.powi(3), clients::gib(total));
+    if speed > 0.0 {
+        d.push_str(&format!(" · {:.1} MB/s", speed / 1e6));
+    }
+    d
+}
+
+/// Before touching the game folder: the game closed and this game's servers stopped.
+fn client_closed(ctx: &Ctx, g: &GameDef) -> Result<(), String> {
+    ensure_closed(ctx, g)?;
+    if git::is_repo(&ctx.st.checkout(g)) {
+        ctx.phase("stop", "Stopping the servers");
+        let _ = step_stop(ctx, g);
+    }
+    Ok(())
+}
+
+/// Download each ziff from the installed version up to the one the server needs and
+/// apply it with Zift.
+fn step_client_update(ctx: &Ctx, g: &GameDef) -> Result<Outcome, String> {
+    ctx.phase("check", "Checking the game client");
+    ctx.st.refresh_index();
+    let gi = ctx.st.game_index(g).ok_or("There are no client updates listed for this game.")?;
+    let client = ctx.st.client_path(g).filter(|c| client_ok(g, Some(c))).ok_or("Choose your game folder first.")?;
+    let client = PathBuf::from(client);
+    let have = clients::installed_version(&gi, &client)
+        .ok_or_else(|| format!("Couldn't read the client version ({} is missing).", gi.version_file))?;
+    let steps = clients::chain(&gi, &have, &gi.current)
+        .ok_or_else(|| format!("There's no patch from {have} to {}. Download the full client instead.", gi.current))?;
+    if steps.is_empty() {
+        return Ok(Outcome::Done(format!("The game client is already {}.", gi.current)));
+    }
+    client_closed(ctx, g)?;
+    let downloads = client.parent().unwrap_or(&client).join("KaysanLauncher-downloads");
+    std::fs::create_dir_all(&downloads).map_err(|e| format!("Can't create {}: {e}", downloads.display()))?;
+    let zift = clients::zift_exe(&ctx.st.tools)?;
+    let aria2 = clients::aria2_exe(&ctx.st.tools)?;
+    let n = steps.len();
+    for (i, p) in steps.into_iter().enumerate() {
+        let tag = if n > 1 { format!(" ({}/{n})", i + 1) } else { String::new() };
+        let name = p.url.rsplit('/').next().filter(|s| s.ends_with(".ziff")).unwrap_or("update.ziff");
+        let file = downloads.join(name);
+        let partial = clients::partial_bytes(&file);
+        let already = clients::is_complete(&file, p.size);
+        if !already {
+            if let Some(free) = clients::free_bytes(&downloads) {
+                // The rest of the download plus room for Zift's working files.
+                let need = p.size.saturating_sub(partial) + (2 << 30);
+                if free < need {
+                    return Err(format!(
+                        "Not enough disk space on {}: the update needs about {}, {} is free.",
+                        downloads.display(),
+                        clients::gib(need),
+                        clients::gib(free)
+                    ));
+                }
+            }
+        }
+        let msg = format!("Downloading the {} → {} update{tag}", p.from, p.to);
+        ctx.phase("client-download", &msg);
+        ctx.log(&format!("{} → {}", p.url, file.display()));
+        clients::download_aria2(&aria2, &ctx.path_env, &p.url, &file, p.size, &mut clients::Transfer {
+            cancelled: &|| ctx.cancelled(),
+            progress: &mut |d, t, s| ctx.progress("client-download", &msg, d as f64 * 100.0 / t as f64, transfer_detail(d, t, s)),
+            log: &|l| ctx.log(l),
+        })?;
+        if let Some(sum) = &p.sha256 {
+            let m = format!("Checking the download{tag}");
+            ctx.phase("client-verify", &m);
+            clients::verify_sha256(&file, sum, &mut clients::Transfer {
+                cancelled: &|| ctx.cancelled(),
+                progress: &mut |d, t, _| ctx.progress("client-verify", &m, d as f64 * 100.0 / t as f64, String::new()),
+                log: &|l| ctx.log(l),
+            })?;
+        }
+        // The game may have been started while the download ran.
+        client_closed(ctx, g)?;
+        ctx.phase("client-prepare", "Making game files writable");
+        let fixed = clients::clear_read_only(&client)?;
+        ctx.log(&if fixed == 0 { "No read-only files.".to_string() } else { format!("Cleared read-only on {fixed} file(s).") });
+        // A .zift-work folder left by an earlier, finished apply makes Zift refuse new
+        // patches; only one left by an interrupted apply of this same patch is kept,
+        // so that apply can resume.
+        let marker = clients::apply_marker(&file);
+        if !marker.exists() && clients::remove_zift_work(&client)? {
+            ctx.log("Removed a leftover .zift-work folder from an earlier update.");
+        }
+        std::fs::write(&marker, b"").map_err(|e| format!("Can't write {}: {e}", marker.display()))?;
+        let msg = format!("Applying the {} → {} update{tag}", p.from, p.to);
+        ctx.phase("client-apply", &msg);
+        ctx.log(&format!("$ zift {} {} -a -y", file.display(), client.display()));
+        // Zift draws its progress bars only when attached to a console, so it runs in a
+        // hidden pseudo-console and the launcher reads the screen.
+        let args = [file.as_os_str(), client.as_os_str(), std::ffi::OsStr::new("-a"), std::ffi::OsStr::new("-y")];
+        let mut logged = 0usize;
+        let mut best = 0.0f64;
+        let mut on_screen = |lines: &[String]| {
+            // The bar line for the current stage is the last one starting with its label.
+            if let Some((stage, pct)) = lines.iter().rev().find_map(|l| clients::zift_percent(l.trim_start())) {
+                let overall = if stage == "check" { pct * 0.1 } else { 10.0 + pct * 0.9 };
+                if overall > best {
+                    best = overall;
+                    ctx.progress("client-apply", &msg, overall, String::new());
+                }
+            }
+            // Log finished lines as they appear (the bottom line may still be redrawing).
+            let done = lines.len().saturating_sub(1);
+            for l in lines.iter().take(done).skip(logged) {
+                if clients::zift_percent(l.trim_start()).is_none() {
+                    ctx.log(l);
+                }
+            }
+            logged = logged.max(done);
+        };
+        let (code, screen) = match conpty::run(&zift, &args, &client, &mut on_screen) {
+            Ok(r) => r,
+            Err(e) => {
+                // No ConPTY (very old Windows): run it plainly, without live progress.
+                ctx.log(&format!("⚠ {e}; applying without live progress"));
+                let mut cmd = procs::command(&zift.display().to_string(), &ctx.path_env);
+                cmd.args(args).current_dir(&client);
+                let out = procs::stream(cmd, |l| ctx.log(l))?;
+                (out.code, out.tail)
+            }
+        };
+        if let Some(last_line) = screen.last().filter(|_| logged < screen.len()) {
+            ctx.log(last_line);
+        }
+        let errors: Vec<String> = screen.iter().filter_map(|l| l.trim_start().strip_prefix("Error:").map(|e| e.trim().to_string())).collect();
+        if code != 0 || screen.iter().any(|l| l.contains("Completed with errors")) {
+            let why = errors.first().cloned().unwrap_or_else(|| last_error(&screen, "Zift reported an error"));
+            return Err(format!("The update didn't apply: {why}. The download is kept; trying again resumes where it stopped."));
+        }
+        let now = clients::installed_version(&gi, &client).unwrap_or_default();
+        if now != p.to {
+            return Err(format!("The update finished but the client reports {now} instead of {}. Check the log.", p.to));
+        }
+        let _ = std::fs::remove_file(&file);
+        // Zift's working folder must not stay behind: it blocks the next update.
+        clients::remove_zift_work(&client)?;
+        let _ = std::fs::remove_file(&marker);
+        ctx.log(&format!("Client is now {now}; removed {} and .zift-work", file.display()));
+    }
+    let _ = std::fs::remove_dir(&downloads); // only removes it if empty
+    Ok(Outcome::Done(format!("Game client updated to {}.", gi.current)))
+}
+
+/// Download the full client archive into `dest`, extract it, and use it as the game folder.
+fn step_client_full(ctx: &Ctx, g: &GameDef, dest: Option<&str>) -> Result<Outcome, String> {
+    ctx.phase("check", "Checking the client index");
+    ctx.st.refresh_index();
+    let gi = ctx.st.game_index(g).ok_or("There's no full client listed for this game.")?;
+    let full = gi.full.clone().ok_or("There's no full client listed for this game.")?;
+    let dest = PathBuf::from(dest.ok_or("Choose where to put the game first.")?);
+    std::fs::create_dir_all(&dest).map_err(|e| format!("Can't use {}: {e}", dest.display()))?;
+    let name = full.url.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or("client.zip").to_string();
+    let zip = dest.join(&name);
+    let partial = clients::partial_bytes(&zip);
+    let downloaded = clients::is_complete(&zip, full.size);
+    if !downloaded {
+        if let Some(free) = clients::free_bytes(&dest) {
+            // The archive and its extracted copy both exist until the archive is removed.
+            let need = full.size.saturating_sub(partial) + full.size + (2 << 30);
+            if free < need {
+                return Err(format!(
+                    "Not enough disk space on {}: needs about {} to download and extract, {} is free.",
+                    dest.display(),
+                    clients::gib(need),
+                    clients::gib(free)
+                ));
+            }
+        }
+        let msg = format!("Downloading the {} client", full.version);
+        ctx.phase("client-download", &msg);
+        ctx.log(&format!("{} → {}", full.url, zip.display()));
+        let aria2 = clients::aria2_exe(&ctx.st.tools)?;
+        clients::download_aria2(&aria2, &ctx.path_env, &full.url, &zip, full.size, &mut clients::Transfer {
+            cancelled: &|| ctx.cancelled(),
+            progress: &mut |d, t, s| ctx.progress("client-download", &msg, d as f64 * 100.0 / t as f64, transfer_detail(d, t, s)),
+            log: &|l| ctx.log(l),
+        })?;
+    }
+    if let Some(sum) = &full.sha256 {
+        ctx.phase("client-verify", "Checking the download");
+        clients::verify_sha256(&zip, sum, &mut clients::Transfer {
+            cancelled: &|| ctx.cancelled(),
+            progress: &mut |d, t, _| ctx.progress("client-verify", "Checking the download", d as f64 * 100.0 / t as f64, String::new()),
+            log: &|l| ctx.log(l),
+        })?;
+    }
+    let msg = "Extracting the game client";
+    ctx.phase("client-extract", msg);
+    let game = clients::extract(&zip, &dest, &full.folder, &mut clients::Transfer {
+        cancelled: &|| ctx.cancelled(),
+        progress: &mut |d, t, _| ctx.progress("client-extract", msg, d as f64 * 100.0 / t as f64, transfer_detail(d, t, 0.0)),
+        log: &|l| ctx.log(l),
+    })?;
+    if !game.join(g.client_marker).is_file() {
+        return Err(format!("Extracted, but {} wasn't found in {}. The archive is kept.", g.client_marker, game.display()));
+    }
+    let _ = std::fs::remove_file(&zip);
+    ctx.log(&format!("Removed {}", zip.display()));
+    ctx.st.config.lock().unwrap().game(g.id).client_path = Some(game.display().to_string());
+    ctx.st.save()?;
+    Ok(Outcome::Done(format!("Game client {} is ready in {}.", full.version, game.display())))
+}
+
 // ─────────────────────────── commands ───────────────────────────
 
 #[derive(Deserialize, Default)]
@@ -592,6 +878,8 @@ struct StartOpts {
     #[serde(default)]
     switch_revision: bool,
     branch: Option<String>,
+    /// Folder to put a full client download in.
+    dest: Option<String>,
 }
 
 #[tauri::command]
@@ -631,6 +919,8 @@ fn start(app: AppHandle, game: String, action: String, opts: Option<StartOpts>) 
         "launch" => "Launching",
         "tc_apply" => "Swapping in the TC save",
         "tc_restore" => "Restoring your save",
+        "client_update" => "Updating the game client",
+        "client_full" => "Downloading the full game client",
         _ => "Working",
     };
     let a = action.clone();
@@ -638,11 +928,17 @@ fn start(app: AppHandle, game: String, action: String, opts: Option<StartOpts>) 
 }
 
 #[tauri::command]
+fn cancel_task(st: State<'_, Shared>, key: String) {
+    st.cancel.lock().unwrap().insert(key);
+}
+
+#[tauri::command]
 fn set_client(st: State<'_, Shared>, game: String, path: String) -> Result<(), String> {
     let g = games::find(&game)?;
     let p = PathBuf::from(path.trim().trim_matches('"'));
     if !p.join(g.client_marker).is_file() {
-        return Err(format!("{} wasn't found in that folder. {}.", g.client_marker, g.client_hint));
+        let v = st.game_index(g).map(|i| i.current).unwrap_or_default();
+        return Err(format!("{} wasn't found in that folder. {}.", g.client_marker, g.client_hint.replace("{version}", &v)));
     }
     st.config.lock().unwrap().game(g.id).client_path = Some(p.display().to_string());
     st.save()
@@ -817,9 +1113,6 @@ fn artwork(app: AppHandle, st: State<'_, Shared>, game: String) -> Result<Vec<Ar
             };
             // The same file in the checkout and the personal folder shows once.
             let key = p.file_name().map(|f| f.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-            if g.art_exclude.iter().any(|x| key.starts_with(x)) {
-                continue;
-            }
             if seen.insert(key) {
                 out.push(Artwork { path: p.display().to_string(), name });
             }
@@ -885,8 +1178,13 @@ pub fn run() {
                 busy: Mutex::new(HashMap::new()),
                 checked: Mutex::new(HashMap::new()),
                 path_cache: Mutex::new(None),
+                index: Mutex::new(clients::bundled_index()),
+                cancel: Mutex::new(Default::default()),
             };
-            app.manage::<Shared>(Arc::new(state));
+            let state: Shared = Arc::new(state);
+            app.manage::<Shared>(state.clone());
+            // Fresh client links from GitHub; the built-in copy is used until then.
+            std::thread::spawn(move || state.refresh_index());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -903,7 +1201,8 @@ pub fn run() {
             artwork_folder,
             self_update_status,
             self_update_check,
-            self_update_restart
+            self_update_restart,
+            cancel_task
         ])
         .build(tauri::generate_context!())
         .expect("error while starting Kaysan Launcher")

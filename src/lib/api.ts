@@ -46,6 +46,17 @@ export interface GameStatus {
   client_ok: boolean;
   client_hint: string;
   client_marker: string;
+  client_update: ClientUpdate | null;
+}
+
+export interface ClientUpdate {
+  version: string | null;
+  required: string;
+  state: 'current' | 'patch' | 'full' | 'newer' | 'unknown';
+  steps: string[];
+  patch_bytes: number;
+  full_version: string | null;
+  full_bytes: number | null;
 }
 
 export interface Settings {
@@ -81,6 +92,8 @@ export interface TaskEvent {
   state: TaskState;
   phase: string | null;
   message: string | null;
+  progress: number | null;
+  detail: string | null;
 }
 
 export interface LogEvent {
@@ -100,13 +113,15 @@ export interface Artwork {
   name: string;
 }
 
-export type Action = 'tc_apply' | 'tc_restore' | 'install' | 'check' | 'update' | 'build' | 'stop' | 'repair' | 'switch' | 'launch';
+export type Action = 'tc_apply' | 'tc_restore' | 'install' | 'check' | 'update' | 'build' | 'stop' | 'repair' | 'switch' | 'launch' | 'client_update' | 'client_full';
+export type StartOpts = { switch_revision?: boolean; branch?: string; dest?: string };
 
 const realApi = {
   overview: () => invoke<Overview>('overview'),
-  start: (game: string, action: Action, opts?: { switch_revision?: boolean; branch?: string }) =>
+  start: (game: string, action: Action, opts?: StartOpts) =>
     invoke<void>('start', { game, action, opts: opts ?? null }),
   setClient: (game: string, path: string) => invoke<void>('set_client', { game, path }),
+  cancelTask: (key: string) => invoke<void>('cancel_task', { key }),
   saveSettings: (autoUpdate: boolean, autoSetAside: boolean) => invoke<void>('save_settings', { autoUpdate, autoSetAside }),
   chooseInstallRoot: (path: string | null) => invoke<void>('choose_install_root', { path }),
   moveInstallRoot: (path: string) => invoke<void>('move_install_root', { path }),
@@ -127,6 +142,7 @@ const previewApi: typeof realApi = {
   overview: async () => structuredClone(mockOverview),
   start: async () => {},
   setClient: async () => {},
+  cancelTask: async () => {},
   saveSettings: async () => {},
   chooseInstallRoot: async () => {},
   moveInstallRoot: async () => {},

@@ -184,6 +184,62 @@ pub fn running_under(dir: &Path, path_env: &str) -> Vec<String> {
     capture(&mut c).map(|o| o.stdout.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()).unwrap_or_default()
 }
 
+pub enum PortOwner {
+    /// A private-server process (from any checkout) was holding the port and was stopped.
+    Freed { port: String, name: String, pid: u32 },
+    /// Some other program holds the port; it's left alone.
+    Busy { port: String, name: String, path: String },
+}
+
+/// Free the given ports before the servers start. Owners that are private-server
+/// processes (remielle-/zetsa- servers, the kaysanrooms asset mirror's Python, or
+/// anything run from a kaysanrooms/azurepro folder) are stopped, whichever checkout
+/// they came from; any other program is only reported.
+pub fn clear_ports(ports: &[(u16, bool)], path_env: &str) -> Vec<PortOwner> {
+    if ports.is_empty() {
+        return Vec::new();
+    }
+    let specs: Vec<String> = ports.iter().map(|(p, udp)| format!("'{p}/{}'", if *udp { "udp" } else { "tcp" })).collect();
+    let script = format!(
+        r#"$ErrorActionPreference = 'SilentlyContinue'
+$freed = $false
+foreach ($spec in @({specs})) {{
+    $port, $proto = $spec.Split('/')
+    $owners = if ($proto -eq 'udp') {{ Get-NetUDPEndpoint -LocalPort $port }} else {{ Get-NetTCPConnection -State Listen -LocalPort $port }}
+    foreach ($procId in @($owners | Select-Object -ExpandProperty OwningProcess -Unique)) {{
+        if ($procId -le 4) {{ continue }}
+        $p = Get-CimInstance Win32_Process -Filter "ProcessId=$procId"
+        if (!$p) {{ continue }}
+        $path = [string]$p.ExecutablePath
+        $cmd = [string]$p.CommandLine
+        $ours = $p.Name -match '^(remielle|zetsa)-' -or $cmd -match '_assets\.py' -or $path -match '\\(kaysanrooms|azurepro)\\'
+        if ($ours) {{
+            Stop-Process -Id $procId -Force
+            $freed = $true
+            Write-Output "freed|$spec|$($p.Name)|$procId"
+        }} else {{
+            Write-Output "busy|$spec|$($p.Name)|$path"
+        }}
+    }}
+}}
+if ($freed) {{ Start-Sleep -Milliseconds 700 }}"#,
+        specs = specs.join(", ")
+    );
+    let mut c = command("powershell.exe", path_env);
+    c.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+    let out = capture(&mut c).map(|o| o.stdout).unwrap_or_default();
+    out.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.trim().splitn(4, '|').collect();
+            match f.as_slice() {
+                ["freed", port, name, pid] => Some(PortOwner::Freed { port: port.to_string(), name: name.to_string(), pid: pid.parse().unwrap_or(0) }),
+                ["busy", port, name, path] => Some(PortOwner::Busy { port: port.to_string(), name: name.to_string(), path: path.to_string() }),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
 /// Whether a process with this image name is running.
 pub fn is_running(image: &str, path_env: &str) -> bool {
     let mut c = command("tasklist.exe", path_env);
@@ -197,6 +253,41 @@ pub fn is_running(image: &str, path_env: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A leftover mirror-like process (`…_assets.py`) holding a TCP and a UDP port is
+    /// stopped; an unrelated listener is reported and left running.
+    #[test]
+    fn clears_server_ports_only() {
+        let path = fresh_path(&[]);
+        let dir = std::env::temp_dir().join(format!("ports-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let listen = |file: &str, body: &str| {
+            let script = dir.join(file);
+            std::fs::write(&script, body).unwrap();
+            let mut c = command("python", &path);
+            c.arg(&script).stdout(Stdio::null()).stderr(Stdio::null());
+            c.spawn().expect("python")
+        };
+        let ours = listen("fake_assets.py", "import socket,time\nt=socket.socket();t.bind(('127.0.0.1',39871));t.listen()\ntime.sleep(60)\n");
+        let mut ours_udp = listen(
+            "udp_assets.py",
+            "import socket,time\nu=socket.socket(type=socket.SOCK_DGRAM);u.bind(('127.0.0.1',39872))\ntime.sleep(60)\n",
+        );
+        let mut other = listen("other.py", "import socket,time\nt=socket.socket();t.bind(('127.0.0.1',39873));t.listen()\ntime.sleep(60)\n");
+        std::thread::sleep(Duration::from_secs(2));
+
+        let result = clear_ports(&[(39871, false), (39872, true), (39873, false)], &path);
+        let freed: Vec<&str> = result.iter().filter_map(|o| if let PortOwner::Freed { port, .. } = o { Some(port.as_str()) } else { None }).collect();
+        let busy: Vec<&str> = result.iter().filter_map(|o| if let PortOwner::Busy { port, .. } = o { Some(port.as_str()) } else { None }).collect();
+        assert!(freed.contains(&"39871/tcp") && freed.contains(&"39872/udp"), "freed {freed:?}");
+        assert_eq!(busy, vec!["39873/tcp"]);
+        let mut ours = ours;
+        assert!(ours.try_wait().unwrap().is_some(), "server-like process still running");
+        assert!(ours_udp.try_wait().unwrap().is_some(), "UDP server-like process still running");
+        assert!(other.try_wait().unwrap().is_none(), "unrelated listener was stopped");
+        let _ = other.kill();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A script that leaves a background process holding its output pipe (like
     /// play.ps1 starting the servers) must still count as finished when it exits.

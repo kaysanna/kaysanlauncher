@@ -49,6 +49,16 @@ The script builds the EXE, uploads it as the only asset of a new release, checks
 
 Once per launch the app asks GitHub's latest-release API for a newer version. If there is one, it downloads `KaysanLauncher.exe` in the background and checks its size and SHA-256 against the digest GitHub reports. When you close the launcher, or click **Restart now**, a staged copy replaces the EXE (Restart now also opens the new version). Server files, saves and settings are never touched.
 
+## Game client updates
+
+[`clients.json`](clients.json) lists, per game, the client version the server needs, the full client download and Zift patches (`.ziff`) between versions. The launcher reads it from this repo on start and on every update check, so adding a patch link only needs a commit to `main`, not a new release.
+
+The launcher reads the client version from the game folder (`version_info` for kaysanrooms) and compares it with `current`. If a chain of patches leads there, **Update game** downloads each `.ziff` (resumable), clears read-only flags in the game folder, applies it with Zift and checks the new version. The full client can be downloaded and extracted from the Game client menu instead.
+
+To add a version: add a patch entry (`from`, `to`, `url`, `size` in bytes, optional `sha256`), set `current`, and update `full` if there's a new full client.
+
 ## License
 
 MIT for the launcher. The liquid glass refraction is ported from liquid-glass-js (MIT, © 2025 Armagan Amcalar) via stormaref/LiquidGlassSkill (MIT).
+
+The launcher ships an unmodified copy of [Zift](https://git.dynamibyte.com/DynamiByte/Zift) (AGPL-3.0) to apply game client patches, and an unmodified copy of [aria2](https://github.com/aria2/aria2) 1.37.0 (GPL-2.0, license in `src-tauri/assets/aria2/COPYING`) to download them; their source is available from those repositories.
