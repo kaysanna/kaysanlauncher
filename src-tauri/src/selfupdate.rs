@@ -395,3 +395,57 @@ fn apply(args: &[String]) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod regression_checks {
+    use super::*;
+
+    #[test]
+    fn release_order_and_invalid_versions() {
+        assert!(parse_version("v0.1.8").unwrap() > parse_version("0.1.7").unwrap());
+        assert_eq!(parse_version("1.2").unwrap(), (1, 2, 0));
+        assert!(parse_version("not-a-version").is_err());
+    }
+
+    #[test]
+    fn update_urls_remain_in_the_launcher_release_repository() {
+        assert!(check_asset_url("https://github.com/kaysanna/kaysanlauncher/releases/download/v0.1.8/KaysanLauncher.exe").is_ok());
+        for url in [
+            "http://github.com/kaysanna/kaysanlauncher/releases/download/v1/x.exe",
+            "https://github.com.evil.test/kaysanna/kaysanlauncher/releases/download/v1/x.exe",
+            "https://github.com/kaysanna/kaysanlauncher-evil/releases/download/v1/x.exe",
+            "https://github.com/another/repo/releases/download/v1/x.exe",
+            "https://user@github.com/kaysanna/kaysanlauncher/releases/download/v1/x.exe",
+        ] {
+            assert!(check_asset_url(url).is_err(), "accepted {url}");
+        }
+    }
+
+    #[test]
+    fn incomplete_tampered_and_non_executable_updates_are_refused() {
+        let id = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("launcher-update-guards-{}-{id}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let payload = dir.join("fixture.exe");
+        let bytes = b"MZ isolated fixture, never executed";
+        std::fs::write(&payload, bytes).unwrap();
+        let mut m = Manifest {
+            version: "0.1.8".into(),
+            url: "https://github.com/kaysanna/kaysanlauncher/releases/download/v0.1.8/KaysanLauncher.exe".into(),
+            sha256: format!("{:x}", Sha256::digest(bytes)),
+            size: bytes.len() as u64,
+        };
+        assert!(validate(&payload, &m).is_ok());
+        m.size += 1;
+        assert!(validate(&payload, &m).is_err());
+        m.size -= 1;
+        m.sha256 = "0".repeat(64);
+        assert!(validate(&payload, &m).is_err());
+        let not_exe = b"PK isolated archive";
+        std::fs::write(&payload, not_exe).unwrap();
+        m.size = not_exe.len() as u64;
+        m.sha256 = format!("{:x}", Sha256::digest(not_exe));
+        assert!(validate(&payload, &m).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
