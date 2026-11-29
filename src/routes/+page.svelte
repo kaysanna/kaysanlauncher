@@ -7,7 +7,7 @@
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { glass } from '$lib/glass';
   import Backdrop from '$lib/Backdrop.svelte';
-  import { convertFileSrc } from '@tauri-apps/api/core';
+  import { artworkFor, artSrc } from '$lib/art';
   import { artPrefs, isShown, setShown, setAll, setInterval as setArtInterval } from '$lib/artprefs.svelte';
   import type { Artwork } from '$lib/api';
   import azIcon from '$lib/icons/az.png';
@@ -75,13 +75,12 @@
   let artGame = $state(load('game', 'azurepro'));
   let galleryKey = $state(0);
   let galleryArt = $state<Artwork[]>([]);
-  const artSrc = (p: string) => (inTauri ? convertFileSrc(p) : p);
   $effect(() => {
     const id = artGame;
     galleryKey;
     if (view !== 'settings') return;
     let cancelled = false;
-    api.artwork(id).then((list) => { if (!cancelled) galleryArt = list; }).catch(() => {});
+    artworkFor(id).then((list) => { if (!cancelled) galleryArt = list; }).catch(() => {});
     return () => { cancelled = true; };
   }); // bump to reload artwork (after install or adding images)
   let logEl = $state<HTMLElement | null>(null);

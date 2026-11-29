@@ -133,7 +133,7 @@ const previewApi: typeof realApi = {
   installPrereq: async () => {},
   onTask: noop as any,
   onLog: noop as any,
-  artwork: async () => Array.from({ length: 8 }, (_, i) => ({ path: `/preview-art.png?${i}`, name: "Metsa" })),
+  artwork: async () => [],
   artworkFolder: async () => '',
   updateStatus: async () => ({ phase: 'ready', text: 'Update downloaded — Restart now to apply', version: 'v0.2.0', progress: 1 }),
   updateCheck: async () => {},
