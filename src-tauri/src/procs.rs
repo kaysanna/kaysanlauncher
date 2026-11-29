@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -84,17 +85,37 @@ pub fn stream(mut cmd: Command, mut on_line: impl FnMut(&str)) -> Result<Streame
     }
     drop(tx);
     let mut tail: VecDeque<String> = VecDeque::new();
-    for line in rx {
+    let mut push = |line: String, tail: &mut VecDeque<String>| {
         on_line(&line);
         if tail.len() == 80 {
             tail.pop_front();
         }
         tail.push_back(line);
-    }
-    for r in readers {
-        let _ = r.join();
-    }
-    let status = child.wait().map_err(|e| e.to_string())?;
+    };
+    // Finish when the script itself exits, not when its pipes close: play scripts
+    // start servers that inherit the output handles and keep them open for as long
+    // as they run, so waiting for end-of-file would hang until the servers stop.
+    let status = loop {
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(line) => push(line, &mut tail),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break child.wait().map_err(|e| e.to_string())?,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            // Collect whatever the script wrote just before exiting, then stop
+            // listening; reader threads still attached to server handles are left
+            // to end on their own.
+            let deadline = Instant::now() + Duration::from_millis(800);
+            while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+                match rx.recv_timeout(left) {
+                    Ok(line) => push(line, &mut tail),
+                    Err(_) => break,
+                }
+            }
+            break status;
+        }
+    };
+    drop(readers);
     Ok(Streamed { code: status.code().unwrap_or(-1), tail: tail.into() })
 }
 
@@ -156,5 +177,24 @@ pub fn is_running(image: &str, path_env: &str) -> bool {
     match capture(&mut c) {
         Ok(o) => o.stdout.to_ascii_lowercase().contains(&format!("\"{}\"", image.to_ascii_lowercase())),
         Err(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A script that leaves a background process holding its output pipe (like
+    /// play.ps1 starting the servers) must still count as finished when it exits.
+    #[test]
+    fn returns_when_script_exits_even_if_child_holds_pipe() {
+        let path = std::env::var("PATH").unwrap_or_default();
+        let mut c = command("cmd.exe", &path);
+        c.args(["/c", "start /b ping -n 20 127.0.0.1 >nul & echo launched"]);
+        let started = Instant::now();
+        let out = stream(c, |_| {}).expect("runs");
+        assert!(started.elapsed() < Duration::from_secs(6), "waited {:?} for the child", started.elapsed());
+        assert_eq!(out.code, 0);
+        assert!(out.tail.iter().any(|l| l.contains("launched")));
     }
 }

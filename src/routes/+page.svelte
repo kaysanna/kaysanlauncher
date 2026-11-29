@@ -7,6 +7,11 @@
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { glass } from '$lib/glass';
   import Backdrop from '$lib/Backdrop.svelte';
+  import { convertFileSrc } from '@tauri-apps/api/core';
+  import { artPrefs, isShown, setShown, setAll, setInterval as setArtInterval } from '$lib/artprefs.svelte';
+  import type { Artwork } from '$lib/api';
+  import azIcon from '$lib/icons/az.png';
+  import ksIcon from '$lib/icons/ks.png';
   import { api, type Overview, type GameStatus, type Prereq, type Action, type UpdateStatus } from '$lib/api';
   import { inTauri } from '$lib/mock';
 
@@ -28,7 +33,57 @@
   let rememberChoice = $state(false);
   let showLog = $state(false);
   let showArt = $state(load('art', '1') === '1');
-  let artKey = $state(0); // bump to reload artwork (after install or adding images)
+  let artKey = $state(0);
+  let moving = $state(false);
+  // Current phase per task key, and when it began, for the progress bar.
+  let phaseInfo = $state<Record<string, { phase: string; since: number } | null>>({});
+  let now = $state(Date.now());
+  // Typical first-build times measured on a mid-range PC; replaced by this PC's own
+  // last build time once one has finished. Used only to pace the bar, never shown.
+  const TYPICAL_BUILD_SECS: Record<string, number> = { azurepro: 140, kaysanrooms: 55 };
+
+  function progress(g: GameStatus): number | null {
+    const info = phaseInfo[g.id];
+    if (!info) return null;
+    if (info.phase === 'download') {
+      const lines = (logs[g.id] ?? []).slice(-6).reverse();
+      for (const l of lines) {
+        const recv = l.match(/Receiving objects:\s+(\d+)%/);
+        if (recv) return Math.round(+recv[1] * 0.85);
+        const res = l.match(/(?:Resolving deltas|Updating files):\s+(\d+)%/);
+        if (res) return Math.round(85 + +res[1] * 0.15);
+      }
+      return 1;
+    }
+    if (info.phase === 'build') {
+      const expected = (g.build_secs ?? TYPICAL_BUILD_SECS[g.id] ?? 90) * 1000;
+      const t = now - info.since;
+      if (t <= expected) return Math.round((t / expected) * 95);
+      // Running long: creep from 95 toward 99, never claiming completion early.
+      return Math.round(95 + 4 * (1 - Math.exp(-(t - expected) / expected)));
+    }
+    return null;
+  }
+  type InfoLayout = 'cards' | 'line' | 'bar' | 'drawer' | 'hover';
+  let layout = $state<InfoLayout>((load('info-layout', 'line') as InfoLayout));
+  let caption = $state(load('art-caption', '0') === '1');
+  let artName = $state<string | null>(null);
+  let drawerOpen = $state(false);
+  let whatsNewOpen = $state(false);
+  function setLayout(l: InfoLayout) { layout = l; drawerOpen = false; whatsNewOpen = false; remember('info-layout', l); }
+  let theme = $state(document.documentElement.dataset.theme ?? 'dark');
+  let artGame = $state(load('game', 'azurepro'));
+  let galleryKey = $state(0);
+  let galleryArt = $state<Artwork[]>([]);
+  const artSrc = (p: string) => (inTauri ? convertFileSrc(p) : p);
+  $effect(() => {
+    const id = artGame;
+    galleryKey;
+    if (view !== 'settings') return;
+    let cancelled = false;
+    api.artwork(id).then((list) => { if (!cancelled) galleryArt = list; }).catch(() => {});
+    return () => { cancelled = true; };
+  }); // bump to reload artwork (after install or adding images)
   let logEl = $state<HTMLElement | null>(null);
   let upd = $state<UpdateStatus>({ phase: 'idle', text: '', version: null, progress: 0 });
   async function restartForUpdate() {
@@ -165,11 +220,26 @@
     run(g, 'switch', { branch: name });
   }
 
-  async function saveSettings(patch: Partial<{ auto_update: boolean; auto_set_aside: boolean; install_root: string | null }>) {
+  async function saveSettings(patch: Partial<{ auto_update: boolean; auto_set_aside: boolean }>) {
     if (!ov) return;
     const s = ov.settings;
     try {
-      await api.saveSettings(patch.auto_update ?? s.auto_update, patch.auto_set_aside ?? s.auto_set_aside, patch.install_root ?? null);
+      await api.saveSettings(patch.auto_update ?? s.auto_update, patch.auto_set_aside ?? s.auto_set_aside);
+      await refresh();
+    } catch (e) {
+      toast('error', String(e));
+    }
+  }
+
+  // First startup: where to clone the servers.
+  let firstRunPath = $state<string | null>(null);
+  async function pickFirstRun() {
+    const picked = await pickFolder({ directory: true, title: 'Where should the server files go?' });
+    if (typeof picked === 'string') firstRunPath = picked;
+  }
+  async function confirmFirstRun() {
+    try {
+      await api.chooseInstallRoot(firstRunPath);
       await refresh();
     } catch (e) {
       toast('error', String(e));
@@ -177,12 +247,27 @@
   }
 
   async function moveInstallRoot() {
-    const picked = await pickFolder({ directory: true, title: 'Where should the server files live?' });
-    if (typeof picked === 'string') saveSettings({ install_root: picked });
+    if (!ov) return;
+    const picked = await pickFolder({ directory: true, title: 'Move the server files to…' });
+    if (typeof picked !== 'string') return;
+    const from = ov.settings.install_root;
+    confirm = {
+      title: 'Move server files?',
+      body: `Everything moves from ${from} to ${picked}, including saves, logs and builds. Servers are stopped first. This can take a few minutes for large folders.`,
+      okLabel: 'Move',
+      run: async () => {
+        try {
+          await api.moveInstallRoot(picked);
+        } catch (e) {
+          toast('error', String(e));
+        }
+      },
+    };
   }
 
   function setTheme(t: 'light' | 'dark') {
     document.documentElement.dataset.theme = t;
+    theme = t;
     remember('theme', t);
   }
 
@@ -191,12 +276,15 @@
     api.onLog((e) => pushLog(e.key, e.line)).then((u) => unsub.push(u));
     api
       .onTask((e) => {
+        if (e.key === 'move') moving = e.state === 'running';
         if (e.state === 'running') {
           if (e.message) phases[e.key] = e.message;
+          if (e.phase && phaseInfo[e.key]?.phase !== e.phase) phaseInfo[e.key] = { phase: e.phase, since: Date.now() };
           refresh();
           return;
         }
         phases[e.key] = null;
+        phaseInfo[e.key] = null;
         const quiet = silent.delete(e.key) && e.state === 'done';
         if (e.key === 'setup') refreshPrereqs();
         if (e.state === 'done' && !quiet) toast('ok', e.message ?? 'Done.');
@@ -230,9 +318,11 @@
       if (prereqs.some((p) => p.required && !p.ok)) view = 'setup';
     });
     const poll = setInterval(refresh, 5000);
+    const clock = setInterval(() => { if (Object.values(phaseInfo).some(Boolean)) now = Date.now(); }, 250);
     const checks = setInterval(backgroundChecks, CHECK_EVERY_MS);
     return () => {
       clearInterval(poll);
+      clearInterval(clock);
       clearInterval(checks);
       unsub.forEach((u) => u());
     };
@@ -245,7 +335,7 @@
 
 <div class="app liquid-glass-backdrop" data-game={selected}>
   {#key `${selected}:${artKey}:${game?.repo_status.installed ?? false}`}
-    <Backdrop game={selected} enabled={showArt} />
+    <Backdrop game={selected} enabled={showArt} bind:current={artName} />
   {/key}
   <!-- title bar -->
   <header class="titlebar" data-tauri-drag-region>
@@ -253,6 +343,33 @@
       <span class="brand-mark" aria-hidden="true"></span>
       Kaysan Launcher
     </div>
+    <nav class="topnav liquid-glass" use:glass aria-label="Games">
+      {#each ov?.games ?? [] as g (g.id)}
+        <button
+          class="tab"
+          class:active={view === 'game' && selected === g.id}
+          data-game={g.id}
+          onclick={() => select(g.id)}
+          title={g.title}
+        >
+          <span class="tab-icon">
+            <img src={g.id === 'azurepro' ? azIcon : ksIcon} alt="" draggable="false" />
+            {#if g.busy}<span class="dot busy"></span>
+            {:else if g.running}<span class="dot ok"></span>
+            {:else if g.repo_status.behind > 0}<span class="dot info"></span>{/if}
+          </span>
+          <span class="tab-label">{g.title}</span>
+        </button>
+      {/each}
+      <span class="topnav-sep" aria-hidden="true"></span>
+      <button class="nav-btn" class:active={view === 'setup'} onclick={() => (view = 'setup')} aria-label="Setup" title="Setup">
+        <svg viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z" /></svg>
+        {#if missingRequired.length}<span class="dot warn"></span>{/if}
+      </button>
+      <button class="nav-btn" class:active={view === 'settings'} onclick={() => (view = 'settings')} aria-label="Settings" title="Settings">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg>
+      </button>
+    </nav>
     <div class="title-right">
     {#if upd.phase === 'downloading'}
       <span class="update-pill liquid-glass-chip"><span class="spinner"></span> {upd.text}</span>
@@ -284,7 +401,7 @@
 
   {#if upd.phase === 'installing'}
     <div class="liquid-glass-scrim updating" role="alert">
-      <div class="modal liquid-glass liquid-glass--modal" use:glass>
+      <div class="modal liquid-glass liquid-glass--modal" use:glass={{ blurRadius: 9 }}>
         <h2><span class="spinner"></span> Updating Kaysan Launcher</h2>
         <p>Installing {upd.version}. The launcher restarts by itself in a moment.</p>
       </div>
@@ -292,42 +409,32 @@
   {/if}
 
   <div class="body">
-    <!-- rail -->
-    <nav class="rail liquid-glass" use:glass aria-label="Games">
-      {#each ov?.games ?? [] as g (g.id)}
-        <button
-          class="tile"
-          class:active={view === 'game' && selected === g.id}
-          data-game={g.id}
-          onclick={() => select(g.id)}
-          aria-label={g.title}
-          title={g.title}
-        >
-          <span class="monogram">{g.id === 'azurepro' ? 'Az' : 'Ks'}</span>
-          {#if g.busy}<span class="dot busy"></span>
-          {:else if g.running}<span class="dot ok"></span>
-          {:else if g.repo_status.behind > 0}<span class="dot info"></span>{/if}
-        </button>
-      {/each}
-      <div class="rail-spacer"></div>
-      <button class="rail-btn" class:active={view === 'setup'} onclick={() => (view = 'setup')} aria-label="Setup" title="Setup">
-        <svg viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z" /></svg>
-        {#if missingRequired.length}<span class="dot warn"></span>{/if}
-      </button>
-      <button class="rail-btn" class:active={view === 'settings'} onclick={() => (view = 'settings')} aria-label="Settings" title="Settings">
-        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg>
-      </button>
-    </nav>
 
     <main class="main">
       {#if !ov}
         <div class="loading">Loading…</div>
+      {:else if !ov.settings.root_chosen}
+        <!-- first startup -->
+        <section class="first-run">
+          <div class="panel liquid-glass first-run-card" use:glass={{ blurRadius: 9 }}>
+            <h1>Welcome to Kaysan Launcher</h1>
+            <p class="setting-desc">Choose where the server files go. Each game gets its own folder inside it, with its saves and builds. You can move it later in Settings.</p>
+            <div class="first-run-path">
+              <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>
+              <span class="path">{firstRunPath ?? ov.settings.default_root}</span>
+            </div>
+            <div class="row gap end">
+              <button class="btn ghost" onclick={pickFirstRun}>Choose another folder…</button>
+              <button class="btn" onclick={confirmFirstRun}>{firstRunPath ? 'Use this folder' : 'Use the default'}</button>
+            </div>
+          </div>
+        </section>
       {:else if view === 'setup'}
         <!-- setup -->
         <section class="page">
           <h1>Setup</h1>
           <p class="lead">The servers are built from source on this PC, so a few free tools are needed. Each one installs with one click.</p>
-          <div class="prereq-list liquid-glass" use:glass>
+          <div class="prereq-list liquid-glass" use:glass={{ blurRadius: 9 }}>
             {#each prereqs as p (p.id)}
               <div class="prereq">
                 <span class="check" class:ok={p.ok} class:opt={!p.required && !p.ok}>
@@ -358,63 +465,143 @@
         </section>
       {:else if view === 'settings'}
         <!-- settings -->
-        <section class="page">
-          <h1>Settings</h1>
-          <div class="settings liquid-glass" use:glass>
-            <label class="setting">
-              <div>
-                <div class="setting-name">Update automatically</div>
-                <div class="setting-desc">Pull the latest server changes from GitLab and rebuild before you play.</div>
+        <section class="settings-page">
+          <header class="page-head">
+            <h1>Settings</h1>
+            <span class="liquid-glass-chip status muted">Kaysan Launcher {ov.settings.version}</span>
+          </header>
+
+          <div class="settings-grid">
+            <div class="panel liquid-glass" use:glass={{ blurRadius: 9 }}>
+              <h2 class="panel-title">Updates</h2>
+              <label class="setting">
+                <div>
+                  <div class="setting-name">Update automatically</div>
+                  <div class="setting-desc">Pull the latest server changes from GitLab and rebuild before you play.</div>
+                </div>
+                <input type="checkbox" class="switch" checked={ov.settings.auto_update} onchange={(e) => saveSettings({ auto_update: e.currentTarget.checked })} />
+              </label>
+              <label class="setting">
+                <div>
+                  <div class="setting-name">Set aside official downloads</div>
+                  <div class="setting-desc">Azurepro: rename resources the official launcher downloaded without asking. Nothing is deleted.</div>
+                </div>
+                <input type="checkbox" class="switch" checked={ov.settings.auto_set_aside} onchange={(e) => saveSettings({ auto_set_aside: e.currentTarget.checked })} />
+              </label>
+            </div>
+
+            <div class="panel liquid-glass" use:glass={{ blurRadius: 9 }}>
+              <h2 class="panel-title">Appearance</h2>
+              <div class="setting">
+                <div>
+                  <div class="setting-name">Theme</div>
+                  <div class="setting-desc">Dark suits the glass best.</div>
+                </div>
+                <div class="segmented">
+                  <button class:on={theme === 'dark'} onclick={() => setTheme('dark')}>Dark</button>
+                  <button class:on={theme === 'light'} onclick={() => setTheme('light')}>Light</button>
+                </div>
               </div>
-              <input type="checkbox" class="switch" checked={ov.settings.auto_update} onchange={(e) => saveSettings({ auto_update: e.currentTarget.checked })} />
-            </label>
-            <label class="setting">
-              <div>
-                <div class="setting-name">Azurepro: set aside official downloads without asking</div>
-                <div class="setting-desc">Renames resources the official launcher downloaded so the private server can use the folder. Nothing is deleted.</div>
+              <label class="setting">
+                <div>
+                  <div class="setting-name">Character art backgrounds</div>
+                  <div class="setting-desc">Show artwork behind the glass. Pick which ones below.</div>
+                </div>
+                <input type="checkbox" class="switch" checked={showArt} onchange={(e) => { showArt = e.currentTarget.checked; remember('art', showArt ? '1' : '0'); }} />
+              </label>
+              <div class="setting">
+                <div>
+                  <div class="setting-name">Game info layout</div>
+                  <div class="setting-desc">Where the server version and game folder show.</div>
+                </div>
+                <div class="segmented">
+                  {#each [["cards", "Cards"], ["line", "Line"], ["bar", "Bar"], ["drawer", "Drawer"], ["hover", "Hover"]] as [id, label] (id)}
+                    <button class:on={layout === id} onclick={() => setLayout(id as InfoLayout)}>{label}</button>
+                  {/each}
+                </div>
               </div>
-              <input type="checkbox" class="switch" checked={ov.settings.auto_set_aside} onchange={(e) => saveSettings({ auto_set_aside: e.currentTarget.checked })} />
-            </label>
-            <div class="setting">
-              <div>
-                <div class="setting-name">Server files location</div>
-                <div class="setting-desc path">{ov.settings.install_root}</div>
-              </div>
-              <div class="row gap-sm">
-                <button class="btn ghost" onclick={() => openPath(ov!.settings.install_root).catch((e) => toast('error', String(e)))}>Open</button>
-                <button class="btn ghost" onclick={moveInstallRoot}>Move…</button>
+              <label class="setting">
+                <div>
+                  <div class="setting-name">Artwork caption</div>
+                  <div class="setting-desc">Name the character in the corner.</div>
+                </div>
+                <input type="checkbox" class="switch" checked={caption} onchange={(e) => { caption = e.currentTarget.checked; remember("art-caption", caption ? "1" : "0"); }} />
+              </label>
+              <div class="setting">
+                <div>
+                  <div class="setting-name">Change artwork every</div>
+                  <div class="setting-desc">Off keeps one image until you switch games.</div>
+                </div>
+                <div class="segmented">
+                  {#each [[12, '12s'], [24, '24s'], [60, '1m'], [0, 'Off']] as [secs, label] (secs)}
+                    <button class:on={artPrefs.interval === secs} onclick={() => setArtInterval(secs as number)}>{label}</button>
+                  {/each}
+                </div>
               </div>
             </div>
-            <div class="setting">
-              <div>
-                <div class="setting-name">Appearance</div>
-                <div class="setting-desc">Dark suits the glass best.</div>
+
+            <div class="panel liquid-glass span-2" use:glass={{ blurRadius: 9 }}>
+              <h2 class="panel-title">Storage</h2>
+              <div class="setting">
+                <div class="grow">
+                  <div class="setting-name">Server files</div>
+                  <div class="setting-desc path">{ov.settings.install_root}</div>
+                </div>
+                <div class="row gap-sm">
+                  <button class="btn ghost" onclick={() => openPath(ov!.settings.install_root).catch((e) => toast('error', String(e)))}>Open</button>
+                  <button class="btn ghost" disabled={moving} onclick={moveInstallRoot}>{moving ? 'Moving…' : 'Move…'}</button>
+                </div>
               </div>
-              <div class="segmented">
-                <button class:on={document.documentElement.dataset.theme === 'dark'} onclick={() => setTheme('dark')}>Dark</button>
-                <button class:on={document.documentElement.dataset.theme === 'light'} onclick={() => setTheme('light')}>Light</button>
-              </div>
+              {#if moving}
+                <div class="move-status">
+                  <div class="activity-line"><span class="spinner"></span>{phases['move'] ?? 'Moving server files'}</div>
+                  <div class="activity-tail mono">{(logs['move'] ?? []).at(-1) ?? ''}</div>
+                  <div class="progress"><span></span></div>
+                </div>
+              {/if}
             </div>
-            <label class="setting">
-              <div>
-                <div class="setting-name">Character art backgrounds</div>
-                <div class="setting-desc">Azurepro shows the tuning art from its server files. Add your own images (like kaysanrooms mindscape art) to each game's art folder.</div>
+
+            <div class="panel liquid-glass span-2" use:glass={{ blurRadius: 9 }}>
+              <div class="gallery-head">
+                <h2 class="panel-title">Backgrounds</h2>
+                <div class="segmented" role="tablist" aria-label="Game">
+                  {#each ov.games as g (g.id)}
+                    <button role="tab" aria-selected={artGame === g.id} class:on={artGame === g.id} onclick={() => (artGame = g.id)}>{g.title}</button>
+                  {/each}
+                </div>
               </div>
-              <input type="checkbox" class="switch" checked={showArt} onchange={(e) => { showArt = e.currentTarget.checked; remember('art', showArt ? '1' : '0'); }} />
-            </label>
-            <div class="setting">
-              <div>
-                <div class="setting-name">Art folders</div>
-                <div class="setting-desc">PNG, JPG or WebP. Wide images (about 2048×1130) look best.</div>
+              <div class="gallery-bar">
+                <span class="setting-desc">
+                  {#if galleryArt.length}
+                    {galleryArt.filter((a) => isShown(artGame, a.path)).length} of {galleryArt.length} shown. Click an image to show or hide it.
+                  {:else}
+                    No artwork yet. Add PNG, JPG or WebP images to this game's art folder.
+                  {/if}
+                </span>
+                <div class="row gap-sm">
+                  {#if galleryArt.length}
+                    <button class="btn ghost sm" onclick={() => setAll(artGame, galleryArt.map((a) => a.path), true)}>Show all</button>
+                    <button class="btn ghost sm" onclick={() => setAll(artGame, galleryArt.map((a) => a.path), false)}>Hide all</button>
+                  {/if}
+                  <button class="btn ghost sm" onclick={() => api.artworkFolder(artGame).then(openPath).then(() => { artKey++; galleryKey++; }).catch((e) => toast('error', String(e)))}>Open folder</button>
+                </div>
               </div>
-              <div class="row gap-sm">
-                {#each ov.games as g (g.id)}
-                  <button class="btn ghost" onclick={() => api.artworkFolder(g.id).then(openPath).then(() => artKey++).catch((e) => toast('error', String(e)))}>{g.title}</button>
-                {/each}
-              </div>
+              {#if galleryArt.length}
+                <div class="gallery">
+                  {#each galleryArt as a (a.path)}
+                    {@const on = isShown(artGame, a.path)}
+                    <button class="thumb" class:off={!on} aria-pressed={on} title={a.name} onclick={() => setShown(artGame, a.path, !on)}>
+                      <img src={artSrc(a.path)} alt="" loading="lazy" decoding="async" draggable="false" />
+                      <span class="thumb-name">{a.name}</span>
+                      <span class="thumb-check" aria-hidden="true">
+                        {#if on}<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>{/if}
+                      </span>
+                    </button>
+                  {/each}
+                </div>
+              {/if}
             </div>
           </div>
-          <p class="fine">Kaysan Launcher {ov.settings.version}</p>
         </section>
       {:else if game}
         {@const g = game}
@@ -439,71 +626,136 @@
                   </button>
                 {/each}
               </div>
-              <span class="branch-note">{g.branches.find((b) => b.name === g.branch)?.note}</span>
             </div>
           {/if}
 
-          <div class="cards">
-            <div class="card liquid-glass" use:glass>
-              <div class="card-label">Server version</div>
+          {#if layout === 'line'}
+            <!-- 1: one line of chips under the title -->
+            <div class="info-line">
               {#if g.repo_status.installed}
-                <div class="card-value mono">{g.repo_status.head} <span class="muted">· {g.branches.find((b) => b.name === g.branch)?.label}</span></div>
-                <div class="card-sub" title={g.repo_status.head_subject ?? ''}>{g.repo_status.head_subject}</div>
-                <div class="card-foot">
-                  Updated {ago(g.repo_status.head_date)}
-                  {#if g.last_checked} · checked {ago(g.last_checked)}{/if}
-                </div>
+                <span class="info-chip" title={g.repo_status.head_subject ?? ''}>
+                  <svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="2" /><circle cx="6" cy="18" r="2" /><circle cx="18" cy="8" r="2" /><path d="M6 8v8M18 10c0 4-6 3-10 6" /></svg>
+                  {g.branches.find((b) => b.name === g.branch)?.label} · <span class="mono">{g.repo_status.head}</span> · {ago(g.repo_status.head_date)}
+                </span>
               {:else}
-                <div class="card-value">Not downloaded</div>
-                <div class="card-sub">Install downloads it from GitLab and builds it. The first build takes several minutes.</div>
+                <span class="info-chip muted-chip">Not installed</span>
               {/if}
-            </div>
-
-            <div class="card liquid-glass" use:glass>
-              <div class="card-label">Game folder</div>
-              {#if g.client_path}
-                <div class="card-value path" title={g.client_path}>{g.client_path}</div>
-                <div class="card-sub">{g.client_ok ? 'Found ' + g.client_marker : g.client_marker + ' is missing here'}</div>
+              {#if g.client_ok}
+                <button class="info-chip" title={g.client_path ?? ''} onclick={() => chooseClient(g)}>
+                  <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>
+                  <span class="chip-path">{g.client_path}</span><span class="chip-action">Change</span>
+                </button>
               {:else}
-                <div class="card-value">Not set</div>
-                <div class="card-sub">{g.client_hint}.</div>
+                <button class="info-chip action-chip" onclick={() => chooseClient(g)}>
+                  <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>
+                  Choose game folder
+                </button>
               {/if}
-              <div class="card-foot">
-                <button class="link" onclick={() => chooseClient(g)}>{g.client_path ? 'Change' : 'Choose folder'}</button>
-                {#if g.client_path}<button class="link" onclick={() => openPath(g.client_path!).catch((e) => toast('error', String(e)))}>Open</button>{/if}
+              {#if g.changes.length}
+                <div class="whatsnew-anchor">
+                  <button class="info-chip" class:accent-chip={g.changes.filter((c) => c.incoming).length > 0} onclick={() => (whatsNewOpen = !whatsNewOpen)}>
+                    <svg viewBox="0 0 24 24"><path d="M12 3l2.2 5.6L20 9l-4.6 3.8L17 19l-5-3.2L7 19l1.6-6.2L4 9l5.8-.4z" /></svg>
+                    {g.changes.filter((c) => c.incoming).length > 0 ? `${g.changes.filter((c) => c.incoming).length} new` : "What's new"}
+                  </button>
+                  {#if whatsNewOpen}
+              <div class="whatsnew liquid-glass-menu" role="dialog" aria-label="What's new">
+                <div class="card-label">What's new</div>
+                <ul class="changes-list">
+                  {#each g.changes as c (c.hash)}
+                    <li class:incoming={c.incoming}>
+                      <span class="change-dot"></span>
+                      <span class="change-subject" title={c.subject}>{c.subject}</span>
+                      {#if c.incoming}<span class="change-tag">New</span>{/if}
+                      <span class="change-date">{ago(c.date)}</span>
+                    </li>
+                  {/each}
+                </ul>
               </div>
+                  {/if}
+                </div>
+              {/if}
             </div>
-          </div>
-
-          {#if g.changes.length}
-            <div class="changes liquid-glass" use:glass>
-              <div class="card-label">What's new</div>
-              <ul>
-                {#each g.changes as c (c.hash)}
-                  <li class:incoming={c.incoming}>
-                    <span class="change-dot"></span>
-                    <span class="change-subject" title={c.subject}>{c.subject}</span>
-                    {#if c.incoming}<span class="change-tag">New</span>{/if}
-                    <span class="change-date">{ago(c.date)}</span>
-                  </li>
-                {/each}
-              </ul>
+          {:else if layout === 'hover' || layout === 'cards'}
+            <!-- 4: full details, revealed when the pointer is near the top-left -->
+            <div class="hover-zone" class:static-cards={layout === 'cards'}>
+              <div class="hover-hint">Details</div>
+              <div class="hover-details">
+              <div class="cards">
+                <div class="card liquid-glass" use:glass={{ blurRadius: 9 }}>
+                  <div class="card-label">Server version</div>
+                  {#if g.repo_status.installed}
+                    <div class="card-value mono">{g.repo_status.head} <span class="muted">· {g.branches.find((b) => b.name === g.branch)?.label}</span></div>
+                    <div class="card-sub" title={g.repo_status.head_subject ?? ''}>{g.repo_status.head_subject}</div>
+                    <div class="card-foot">
+                      Updated {ago(g.repo_status.head_date)}
+                      {#if g.last_checked} · checked {ago(g.last_checked)}{/if}
+                    </div>
+                  {:else}
+                    <div class="card-value">Not downloaded</div>
+                    <div class="card-sub">Install downloads it from GitLab and builds it.</div>
+                  {/if}
+                </div>
+    
+                <div class="card liquid-glass" use:glass={{ blurRadius: 9 }}>
+                  <div class="card-label">Game folder</div>
+                  {#if g.client_path}
+                    <div class="card-value path" title={g.client_path}>{g.client_path}</div>
+                    <div class="card-sub">{g.client_ok ? 'Found ' + g.client_marker : g.client_marker + ' is missing here'}</div>
+                  {:else}
+                    <div class="card-value">Not set</div>
+                    <div class="card-sub">{g.client_hint}.</div>
+                  {/if}
+                  <div class="card-foot">
+                    <button class="link" onclick={() => chooseClient(g)}>{g.client_path ? 'Change' : 'Choose folder'}</button>
+                    {#if g.client_path}<button class="link" onclick={() => openPath(g.client_path!).catch((e) => toast('error', String(e)))}>Open</button>{/if}
+                  </div>
+                </div>
+              </div>
+    
+              {#if g.changes.length}
+                <div class="changes liquid-glass" use:glass={{ blurRadius: 9 }}>
+                  <div class="card-label">What's new</div>
+                  <ul>
+                    {#each g.changes as c (c.hash)}
+                      <li class:incoming={c.incoming}>
+                        <span class="change-dot"></span>
+                        <span class="change-subject" title={c.subject}>{c.subject}</span>
+                        {#if c.incoming}<span class="change-tag">New</span>{/if}
+                        <span class="change-date">{ago(c.date)}</span>
+                      </li>
+                    {/each}
+                  </ul>
+                </div>
+              {/if}
+    
+              </div>
             </div>
           {/if}
         </section>
 
         <!-- action bar -->
-        <section class="actionbar liquid-glass" use:glass>
+        <section class="actionbar liquid-glass" use:glass={{ blurRadius: 9 }}>
           <div class="activity">
             {#if g.busy}
-              <div class="activity-line"><span class="spinner"></span>{phases[g.id] ?? g.busy}</div>
+              {@const pct = progress(g)}
+              <div class="activity-line"><span class="spinner"></span>{phases[g.id] ?? g.busy}{#if pct !== null}<span class="pct">{pct}%</span>{/if}</div>
               <div class="activity-tail mono">{(logs[g.id] ?? []).at(-1) ?? ''}</div>
-              <div class="progress"><span></span></div>
+              {#if pct !== null}
+                <div class="progress determinate" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={pct}><span style="width: {pct}%"></span></div>
+              {:else}
+                <div class="progress"><span></span></div>
+              {/if}
             {:else if g.running}
               <div class="activity-line">Playing. The servers stop when you close the game.</div>
             {:else if g.repo_status.dirty || g.repo_status.ahead > 0}
               <div class="activity-line warn-text">Server files don't match GitLab, so updates are paused.</div>
               <button class="link" onclick={() => askRepair(g)}>Repair</button>
+            {:else if layout === 'bar'}
+              <div class="bar-info">
+                <span title={g.repo_status.head_subject ?? ''}>{g.repo_status.installed ? `${g.branches.find((b) => b.name === g.branch)?.label} · ${g.repo_status.head}${g.repo_status.behind ? ` · ${g.repo_status.behind} update${g.repo_status.behind === 1 ? '' : 's'}` : ''}` : 'Not installed'}</span>
+                <span class="bar-sep"></span>
+                <button class="link-plain" title={g.client_path ?? ''} onclick={() => chooseClient(g)}>{g.client_ok ? g.client_path : 'Choose game folder'}</button>
+              </div>
             {:else}
               <div class="activity-line muted">{(logs[g.id] ?? []).length ? 'Last: ' + ((logs[g.id] ?? []).at(-1) ?? '') : 'Ready.'}</div>
             {/if}
@@ -522,6 +774,11 @@
             <button class="icon-btn" title="Open server folder" aria-label="Open server folder" disabled={!g.repo_status.installed} onclick={() => openPath(g.path).catch((e) => toast('error', String(e)))}>
               <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>
             </button>
+            {#if layout === 'drawer'}
+              <button class="icon-btn" class:on={drawerOpen} title="Details" aria-label="Details" onclick={() => (drawerOpen = !drawerOpen)}>
+                <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8v.01" /></svg>
+              </button>
+            {/if}
             <button class="icon-btn" class:on={showLog} title="Show log" aria-label="Show log" onclick={() => (showLog = !showLog)}>
               <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10" /></svg>
             </button>
@@ -537,6 +794,61 @@
             <span class="play-label">{p.busy ? 'Working…' : p.label}</span>
           </button>
         </section>
+
+        {#if layout === 'drawer' && drawerOpen}
+          <!-- 3: details drawer -->
+          <aside class="drawer liquid-glass" use:glass={{ blurRadius: 9 }} aria-label="Details">
+            <div class="drawer-head"><span>Details</span><button class="link" onclick={() => (drawerOpen = false)}>Close</button></div>
+            <div class="cards stacked">
+              <div class="card liquid-glass" use:glass={{ blurRadius: 9 }}>
+                <div class="card-label">Server version</div>
+                {#if g.repo_status.installed}
+                  <div class="card-value mono">{g.repo_status.head} <span class="muted">· {g.branches.find((b) => b.name === g.branch)?.label}</span></div>
+                  <div class="card-sub" title={g.repo_status.head_subject ?? ''}>{g.repo_status.head_subject}</div>
+                  <div class="card-foot">
+                    Updated {ago(g.repo_status.head_date)}
+                    {#if g.last_checked} · checked {ago(g.last_checked)}{/if}
+                  </div>
+                {:else}
+                  <div class="card-value">Not downloaded</div>
+                  <div class="card-sub">Install downloads it from GitLab and builds it.</div>
+                {/if}
+              </div>
+  
+              <div class="card liquid-glass" use:glass={{ blurRadius: 9 }}>
+                <div class="card-label">Game folder</div>
+                {#if g.client_path}
+                  <div class="card-value path" title={g.client_path}>{g.client_path}</div>
+                  <div class="card-sub">{g.client_ok ? 'Found ' + g.client_marker : g.client_marker + ' is missing here'}</div>
+                {:else}
+                  <div class="card-value">Not set</div>
+                  <div class="card-sub">{g.client_hint}.</div>
+                {/if}
+                <div class="card-foot">
+                  <button class="link" onclick={() => chooseClient(g)}>{g.client_path ? 'Change' : 'Choose folder'}</button>
+                  {#if g.client_path}<button class="link" onclick={() => openPath(g.client_path!).catch((e) => toast('error', String(e)))}>Open</button>{/if}
+                </div>
+              </div>
+            </div>
+  
+            {#if g.changes.length}
+              <div class="changes liquid-glass" use:glass={{ blurRadius: 9 }}>
+                <div class="card-label">What's new</div>
+                <ul>
+                  {#each g.changes as c (c.hash)}
+                    <li class:incoming={c.incoming}>
+                      <span class="change-dot"></span>
+                      <span class="change-subject" title={c.subject}>{c.subject}</span>
+                      {#if c.incoming}<span class="change-tag">New</span>{/if}
+                      <span class="change-date">{ago(c.date)}</span>
+                    </li>
+                  {/each}
+                </ul>
+              </div>
+            {/if}
+  
+          </aside>
+        {/if}
 
         {#if showLog}
           <section class="log liquid-glass-menu">
@@ -555,6 +867,10 @@
     </main>
   </div>
 
+  {#if caption && artName && view === 'game'}
+    <div class="art-caption" aria-hidden="true">{artName}</div>
+  {/if}
+
   <!-- toasts -->
   <div class="toasts" aria-live="polite">
     {#each toasts as t (t.id)}
@@ -565,7 +881,7 @@
   {#if confirm}
     {@const c = confirm}
     <div class="liquid-glass-scrim" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
-      <div class="modal liquid-glass liquid-glass--modal" use:glass>
+      <div class="modal liquid-glass liquid-glass--modal" use:glass={{ blurRadius: 9 }}>
         <h2 id="confirm-title">{c.title}</h2>
         <p>{c.body}</p>
         {#if c.remember}
