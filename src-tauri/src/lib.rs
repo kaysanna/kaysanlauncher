@@ -4,6 +4,7 @@ mod git;
 mod prereqs;
 mod procs;
 mod selfupdate;
+mod tcsave;
 
 use config::Config;
 use games::GameDef;
@@ -84,6 +85,7 @@ struct GameStatus {
     branch: String,
     repo_status: git::RepoStatus,
     changes: Vec<git::Commit>,
+    save: tcsave::SaveStatus,
     needs_build: bool,
     build_secs: Option<u64>,
     last_checked: Option<u64>,
@@ -130,6 +132,7 @@ fn status_of(st: &AppState, g: &'static GameDef, path_env: &str) -> GameStatus {
         branches: g.branches.to_vec(),
         path: dir.display().to_string(),
         changes: git::recent(&dir, &branch, repo_status.behind, repo_status.ahead, path_env),
+        save: tcsave::status(g, &dir),
         branch,
         repo_status,
         needs_build,
@@ -536,6 +539,32 @@ fn run_action(ctx: &Ctx, g: &'static GameDef, action: &str, opts: &StartOpts) ->
             }
             Ok(Outcome::Done(format!("Switched to {label}.")))
         }
+        "tc_apply" | "tc_restore" => {
+            // The servers read and write the save, so the game and every server from
+            // this checkout must be closed before the file is swapped.
+            ensure_closed(ctx, g)?;
+            let dir = ctx.st.checkout(g);
+            if !dir.join(g.save_file).exists() && action == "tc_apply" {
+                return Err("There's no save yet. Launch the game and log in once, then close it and try again.".into());
+            }
+            ctx.phase("stop", "Stopping the servers");
+            let _ = step_stop(ctx, g);
+            let still = procs::running_under(&dir, &ctx.path_env);
+            if !still.is_empty() {
+                return Err(format!("Close these first: {}. The save wasn't changed.", still.join(", ")));
+            }
+            if action == "tc_apply" {
+                ctx.phase("save", "Swapping in the TC standard save");
+                let kept = tcsave::apply(g, &dir)?;
+                ctx.log(&format!("Your save was kept as {kept}"));
+                Ok(Outcome::Done(format!("TC standard save in use. Your save was kept as {kept}.")))
+            } else {
+                ctx.phase("save", "Swapping your original save back");
+                let kept = tcsave::restore(g, &dir)?;
+                ctx.log(&format!("The TC save was kept as {kept}"));
+                Ok(Outcome::Done("Your original save is back.".into()))
+            }
+        }
         "launch" => {
             step_install(ctx, g)?;
             let auto = ctx.st.config.lock().unwrap().auto_update;
@@ -600,6 +629,8 @@ fn start(app: AppHandle, game: String, action: String, opts: Option<StartOpts>) 
         "repair" => "Repairing",
         "switch" => "Switching branch",
         "launch" => "Launching",
+        "tc_apply" => "Swapping in the TC save",
+        "tc_restore" => "Restoring your save",
         _ => "Working",
     };
     let a = action.clone();

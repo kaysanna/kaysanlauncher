@@ -36,6 +36,7 @@ export interface GameStatus {
   branch: string;
   repo_status: RepoStatus;
   changes: Commit[];
+  save: { exists: boolean; tc_active: boolean; latest_backup: string | null };
   needs_build: boolean;
   build_secs: number | null;
   last_checked: number | null;
@@ -99,7 +100,7 @@ export interface Artwork {
   name: string;
 }
 
-export type Action = 'install' | 'check' | 'update' | 'build' | 'stop' | 'repair' | 'switch' | 'launch';
+export type Action = 'tc_apply' | 'tc_restore' | 'install' | 'check' | 'update' | 'build' | 'stop' | 'repair' | 'switch' | 'launch';
 
 const realApi = {
   overview: () => invoke<Overview>('overview'),

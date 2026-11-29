@@ -245,6 +245,36 @@
     }
   }
 
+  let saveMenu = $state(false);
+  let menuPos = $state({ x: 0, y: 0 });
+  // The action bar clips to its rounded shape, so the menu is drawn outside it,
+  // anchored above the button.
+  function toggleSaveMenu(btn: HTMLElement) {
+    if (saveMenu) { saveMenu = false; return; }
+    const r = btn.getBoundingClientRect();
+    menuPos = { x: Math.max(12, r.left + r.width / 2 - 140), y: window.innerHeight - r.top + 12 };
+    saveMenu = true;
+  }
+  function askTcSwap(g: GameStatus) {
+    saveMenu = false;
+    const file = g.id === 'azurepro' ? 'active.bin' : 'USD_666.bin';
+    confirm = {
+      title: 'Use the TC standard save?',
+      body: `The servers are stopped and ${file} is swapped for the TC standard save. Your save is kept as ${file}.beforetcswap<time>, which the server ignores, and you can swap back any time.`,
+      okLabel: 'Swap saves',
+      run: () => run(g, 'tc_apply'),
+    };
+  }
+  function askTcRestore(g: GameStatus) {
+    saveMenu = false;
+    confirm = {
+      title: 'Swap back to your save?',
+      body: `${g.save.latest_backup} becomes the live save again. The TC save in use now is kept as an .aftertcswap<time> file.`,
+      okLabel: 'Swap back',
+      run: () => run(g, 'tc_restore'),
+    };
+  }
+
   async function moveInstallRoot() {
     if (!ov) return;
     const picked = await pickFolder({ directory: true, title: 'Move the server files to…' });
@@ -781,6 +811,12 @@
             <button class="icon-btn" class:on={showLog} title="Show log" aria-label="Show log" onclick={() => (showLog = !showLog)}>
               <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10" /></svg>
             </button>
+            <div class="save-anchor">
+              <button class="icon-btn" class:on={saveMenu} title="TC standard save" aria-label="TC standard save" disabled={!g.repo_status.installed} onclick={(e) => toggleSaveMenu(e.currentTarget)}>
+                <svg viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5z" /><path d="M8 4v5h7V4M8 20v-6h8v6" /></svg>
+                {#if g.save.tc_active}<span class="dot info"></span>{/if}
+              </button>
+            </div>
             {#if g.repo_status.installed}
               <button class="icon-btn" title="Repair" aria-label="Repair" disabled={!!g.busy || g.running} onclick={() => askRepair(g)}>
                 <svg viewBox="0 0 24 24"><path d="M12 3l8 4v5c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V7z" /></svg>
@@ -793,6 +829,24 @@
             <span class="play-label">{p.busy ? 'Working…' : p.label}</span>
           </button>
         </section>
+
+        {#if saveMenu}
+          <div class="save-menu liquid-glass-menu" role="menu" style="left: {menuPos.x}px; bottom: {menuPos.y}px">
+            <div class="card-label">TC standard save</div>
+            <p class="save-state">
+              {#if !g.save.exists}No save yet. Launch the game and log in once first.
+              {:else if g.save.tc_active}The TC standard save is in use.
+              {:else}Your own save is in use.{/if}
+            </p>
+            <button class="menu-item" role="menuitem" disabled={!g.save.exists || g.save.tc_active || !!g.busy || g.running} onclick={() => askTcSwap(g)}>
+              Use TC standard save
+            </button>
+            <button class="menu-item" role="menuitem" disabled={!g.save.latest_backup || !!g.busy || g.running} onclick={() => askTcRestore(g)}>
+              Swap back to my save
+            </button>
+            {#if g.running}<p class="save-note">Close the game first.</p>{/if}
+          </div>
+        {/if}
 
         {#if layout === 'drawer' && drawerOpen}
           <!-- 3: details drawer -->
