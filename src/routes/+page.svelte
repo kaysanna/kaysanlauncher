@@ -245,6 +245,13 @@
     }
   }
 
+  // One button checks both: the launcher (GitHub release) and this game's server (GitLab).
+  function checkAll(g: GameStatus) {
+    api.updateCheck().catch(() => {});
+    if (g.repo_status.installed) run(g, 'check');
+    else toast('info', 'Checking for launcher updates…');
+  }
+
   let saveMenu = $state(false);
   let menuPos = $state({ x: 0, y: 0 });
   // The action bar clips to its rounded shape, so the menu is drawn outside it,
@@ -369,7 +376,14 @@
   <!-- title bar -->
   <header class="titlebar" data-tauri-drag-region>
     <div class="brand" data-tauri-drag-region>
-      <span class="brand-mark" aria-hidden="true"></span>
+      {#if ov && game && view === 'game'}
+        {@const hs = status(game)}
+        <span class="status-dot {hs.tone}" role="status" aria-label={hs.text} title={hs.text}>
+          <span class="status-dot-label">{hs.text}</span>
+        </span>
+      {:else}
+        <span class="status-dot muted" aria-hidden="true"></span>
+      {/if}
       Kaysan Launcher
     </div>
     <nav class="topnav liquid-glass" use:glass aria-label="Games">
@@ -400,20 +414,6 @@
       </button>
     </nav>
     <div class="title-right">
-    {#if upd.phase === 'downloading'}
-      <span class="update-pill liquid-glass-chip"><span class="spinner"></span> {upd.text}</span>
-    {:else if upd.phase === 'ready'}
-      <button
-        class="update-pill liquid-glass-chip ready"
-        title="{upd.version} installs when you close the launcher, or restart now."
-        disabled={anyBusy}
-        onclick={restartForUpdate}
-      >
-        {anyBusy ? `Update ${upd.version} downloaded · installs when you close` : upd.text}
-      </button>
-    {:else if upd.phase === 'failed'}
-      <button class="update-pill liquid-glass-chip" title="Details are in %LOCALAPPDATA%\KaysanLauncher\update-error.txt" onclick={() => api.updateCheck()}>{upd.text}</button>
-    {/if}
     <div class="win-controls">
       <button class="win-btn" aria-label="Minimize" onclick={() => win?.minimize()}>
         <svg viewBox="0 0 12 12"><path d="M2 6h8" /></svg>
@@ -635,7 +635,6 @@
       {:else if game}
         {@const g = game}
         {@const p = primary(g)}
-        {@const st = status(g)}
         <!-- game -->
         <section class="hero">
           <div class="hero-top">
@@ -643,7 +642,6 @@
               <h1 class="title">{g.title}</h1>
               <p class="subtitle">{g.subtitle}</p>
             </div>
-            <span class="liquid-glass-chip status {st.tone}">{st.text}</span>
           </div>
 
           {#if g.branches.length > 1}
@@ -779,6 +777,20 @@
             {:else if g.repo_status.dirty || g.repo_status.ahead > 0}
               <div class="activity-line warn-text">Server files don't match GitLab, so updates are paused.</div>
               <button class="link" onclick={() => askRepair(g)}>Repair</button>
+            {:else if upd.phase === 'ready'}
+              <!-- launcher update, shown where the status goes -->
+              <button
+                class="update-pill liquid-glass-chip ready"
+                title="{upd.version} installs when you close the launcher, or restart now."
+                disabled={anyBusy}
+                onclick={restartForUpdate}
+              >
+                {anyBusy ? `Update ${upd.version} downloaded · installs when you close` : upd.text}
+              </button>
+            {:else if upd.phase === 'downloading'}
+              <span class="update-pill liquid-glass-chip"><span class="spinner"></span> {upd.text}</span>
+            {:else if upd.phase === 'failed'}
+              <button class="update-pill liquid-glass-chip" title="Details are in %LOCALAPPDATA%\KaysanLauncher\update-error.txt" onclick={() => api.updateCheck()}>{upd.text}</button>
             {:else if layout === 'bar'}
               <div class="bar-info">
                 <span title={g.repo_status.head_subject ?? ''}>{g.repo_status.installed ? `${g.branches.find((b) => b.name === g.branch)?.label} · ${g.repo_status.head}${g.repo_status.behind ? ` · ${g.repo_status.behind} update${g.repo_status.behind === 1 ? '' : 's'}` : ''}` : 'Not installed'}</span>
@@ -786,12 +798,12 @@
                 <button class="link-plain" title={g.client_path ?? ''} onclick={() => chooseClient(g)}>{g.client_ok ? g.client_path : 'Choose game folder'}</button>
               </div>
             {:else}
-              <div class="activity-line muted">{(logs[g.id] ?? []).length ? 'Last: ' + ((logs[g.id] ?? []).at(-1) ?? '') : 'Ready.'}</div>
+              <div class="activity-line muted">Ready.</div>
             {/if}
           </div>
 
           <div class="tools">
-            <button class="icon-btn" title="Check for updates" aria-label="Check for updates" disabled={!g.repo_status.installed || !!g.busy} onclick={() => run(g, 'check')}>
+            <button class="icon-btn" title="Check for updates (launcher and server)" aria-label="Check for updates" disabled={!!g.busy} onclick={() => checkAll(g)}>
               <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.6-4.5M4 4v4h4M4 13a8 8 0 0 0 14.6 4.5M20 20v-4h-4" /></svg>
             </button>
             <button class="icon-btn" title="Rebuild" aria-label="Rebuild" disabled={!g.repo_status.installed || !!g.busy || g.running} onclick={() => run(g, 'build')}>
