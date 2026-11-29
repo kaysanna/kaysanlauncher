@@ -240,19 +240,120 @@ if ($freed) {{ Start-Sleep -Milliseconds 700 }}"#,
         .collect()
 }
 
-/// Whether a process with this image name is running.
-pub fn is_running(image: &str, path_env: &str) -> bool {
-    let mut c = command("tasklist.exe", path_env);
-    c.args(["/FI", &format!("IMAGENAME eq {image}"), "/NH", "/FO", "CSV"]);
-    match capture(&mut c) {
-        Ok(o) => o.stdout.to_ascii_lowercase().contains(&format!("\"{}\"", image.to_ascii_lowercase())),
-        Err(_) => false,
+/// Whether the game is running from the chosen game folder.
+///
+/// Only a process named `image` whose executable sits inside `folder` counts. The
+/// official game, or another copy elsewhere, often uses the same image name and must
+/// not block launching the private-server copy. With no folder chosen nothing counts.
+pub fn game_running(image: &str, folder: Option<&str>) -> bool {
+    let Some(folder) = folder.filter(|f| !f.trim().is_empty()) else { return false };
+    let root = normalized(Path::new(folder));
+    image_paths(image).iter().any(|exe| inside(&normalized(exe), &root))
+}
+
+/// Lower-cased absolute path with `\` separators, no `\\?\` prefix and no trailing `\`.
+/// Resolves junctions and `subst` drives where it can, so both sides compare alike.
+fn normalized(p: &Path) -> String {
+    let resolved = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let s = resolved.display().to_string().replace('/', "\\");
+    let s = s.strip_prefix(r"\\?\UNC\").map(|r| format!(r"\\{r}")).unwrap_or(s);
+    let s = s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s);
+    s.trim_end_matches('\\').to_lowercase()
+}
+
+fn inside(path: &str, root: &str) -> bool {
+    path.len() > root.len() && path.starts_with(root) && path.as_bytes()[root.len()] == b'\\'
+}
+
+/// Full executable paths of running processes named `image` (case-insensitive).
+/// A process whose path can't be read is skipped.
+fn image_paths(image: &str) -> Vec<std::path::PathBuf> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    let want = image.to_lowercase();
+    let mut found = Vec::new();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return found;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut ok = Process32FirstW(snap, &mut entry) != 0;
+        while ok {
+            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+            if name.to_lowercase() == want {
+                // PROCESS_QUERY_LIMITED_INFORMATION is allowed even for elevated and
+                // protected (anti-cheat) processes.
+                let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, entry.th32ProcessID);
+                if !h.is_null() {
+                    let mut buf = vec![0u16; 32768];
+                    let mut size = buf.len() as u32;
+                    if QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut size) != 0 {
+                        found.push(std::path::PathBuf::from(String::from_utf16_lossy(&buf[..size as usize])));
+                    }
+                    CloseHandle(h);
+                }
+            }
+            ok = Process32NextW(snap, &mut entry) != 0;
+        }
+        CloseHandle(snap);
     }
+    found
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The private-server copy and the official game share an exe name; only the copy
+    /// inside the chosen folder may count as running.
+    #[test]
+    fn game_running_only_counts_the_chosen_folder() {
+        let base = std::env::temp_dir().join(format!("kl-game-running-{}", std::process::id()));
+        let ours = base.join("PS Client");
+        let official = base.join("Official");
+        let lookalike = base.join("PS Client Old"); // starts with the same text as `ours`
+        for d in [&ours, &official, &lookalike] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let image = format!("klfakegame{}.exe", std::process::id());
+        let ping = Path::new(&std::env::var("SystemRoot").unwrap()).join(r"System32\PING.EXE");
+        let start = |dir: &Path| {
+            let exe = dir.join(&image);
+            std::fs::copy(&ping, &exe).unwrap();
+            Command::new(&exe).args(["-n", "30", "127.0.0.1"]).creation_flags(CREATE_NO_WINDOW).stdout(Stdio::null()).spawn().unwrap()
+        };
+        let folder = ours.display().to_string();
+
+        let mut other = start(&official);
+        let mut near = start(&lookalike);
+        thread::sleep(Duration::from_millis(500));
+        assert!(!game_running(&image, Some(&folder)), "the official copy must not block the chosen folder");
+        assert!(!game_running(&image, None), "nothing counts without a chosen folder");
+
+        let mut mine = start(&ours);
+        thread::sleep(Duration::from_millis(500));
+        assert!(game_running(&image, Some(&folder)));
+        assert!(game_running(&image.to_uppercase(), Some(&(folder.to_uppercase() + "\\"))), "case and trailing slash don't matter");
+        assert!(game_running(&image, Some(&official.display().to_string())));
+
+        mine.kill().unwrap();
+        let _ = mine.wait();
+        thread::sleep(Duration::from_millis(300));
+        assert!(!game_running(&image, Some(&folder)), "closing our copy is noticed while the official one stays open");
+
+        for c in [&mut other, &mut near] {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     /// A leftover mirror-like process (`…_assets.py`) holding a TCP and a UDP port is
     /// stopped; an unrelated listener is reported and left running.

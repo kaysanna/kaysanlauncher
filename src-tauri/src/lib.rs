@@ -160,9 +160,10 @@ fn status_of(st: &AppState, g: &'static GameDef, path_env: &str) -> GameStatus {
         needs_build,
         build_secs: st.config.lock().unwrap().games.get(g.id).and_then(|c| c.build_secs),
         last_checked: st.checked.lock().unwrap().get(g.id).copied(),
-        // A game started outside the launcher (e.g. another client copy) only counts
-        // once this server is installed; before that it would wrongly show "Playing".
-        running: installed && procs::is_running(g.process_name, path_env),
+        // Only the copy in the chosen game folder counts: the official game (same exe
+        // name, other folder) can stay open. And only once this server is installed;
+        // before that it would wrongly show "Playing".
+        running: installed && procs::game_running(g.process_name, client_path.as_deref()),
         busy: st.busy.lock().unwrap().get(g.id).cloned(),
         client_ok: client_ok(g, client_path.as_deref()),
         client_update: gi.as_ref().map(|gi| {
@@ -309,7 +310,7 @@ fn spawn_task(
 // ─────────────────────────── game steps ───────────────────────────
 
 fn ensure_closed(ctx: &Ctx, g: &GameDef) -> Result<(), String> {
-    if procs::is_running(g.process_name, &ctx.path_env) {
+    if procs::game_running(g.process_name, ctx.st.client_path(g).as_deref()) {
         return Err(format!("Close {} first.", g.title));
     }
     Ok(())
@@ -501,7 +502,7 @@ fn watch_game_then_stop(ctx: &Ctx, g: &'static GameDef) {
         // Wait up to two minutes for the game window to appear.
         let mut seen = false;
         for _ in 0..40 {
-            if procs::is_running(g.process_name, &path_env) {
+            if procs::game_running(g.process_name, st.client_path(g).as_deref()) {
                 seen = true;
                 break;
             }
@@ -515,7 +516,7 @@ fn watch_game_then_stop(ctx: &Ctx, g: &'static GameDef) {
         let mut closed = 0;
         while closed < 2 {
             std::thread::sleep(poll);
-            closed = if procs::is_running(g.process_name, &path_env) { 0 } else { closed + 1 };
+            closed = if procs::game_running(g.process_name, st.client_path(g).as_deref()) { 0 } else { closed + 1 };
         }
         // Don't interfere if the launcher started something else for this game meanwhile.
         if st.busy.lock().unwrap().contains_key(g.id) {
