@@ -5,7 +5,7 @@
 # Same model as AzureCTL: each release has exactly one asset, KaysanLauncher.exe.
 # The launcher's updater reads its size and SHA-256 digest from GitHub's release API,
 # so there are no installers, manifests, checksum files or signing keys.
-# Only the newest release is kept; Git tags and history are preserved.
+# Older releases stay published; the updater only reads the latest one.
 #
 # Before running: bump the version in src-tauri/tauri.conf.json, src-tauri/Cargo.toml
 # and package.json, commit, and push to origin/main.
@@ -85,20 +85,14 @@ try {
     }
     $hash = (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()
     if ($asset.size -ne (Get-Item -LiteralPath $exe).Length -or $asset.digest -ne ('sha256:' + $hash)) {
-        throw 'Uploaded EXE verification failed; no old release was deleted.'
+        throw 'Uploaded EXE verification failed; the release was left as a draft.'
     }
     $release = Invoke-RestMethod ($api + '/' + $release.id) -Headers $headers
-    if (@($release.assets).Count -ne 1 -or $release.assets[0].name -ne $assetName) { throw 'Expected exactly one EXE asset; no old release was deleted.' }
+    if (@($release.assets).Count -ne 1 -or $release.assets[0].name -ne $assetName) { throw 'Expected exactly one EXE asset; the release was left as a draft.' }
     if ($release.draft) {
         $release = Invoke-RestMethod ($api + '/' + $release.id) -Method Patch -Headers $headers -ContentType 'application/json' -Body '{"draft":false,"make_latest":"true"}'
     }
     $latest = Invoke-RestMethod ($api + '/latest') -Headers $headers
-    if ($latest.id -ne $release.id) { throw 'Latest release feed does not match; no old release was deleted.' }
-    foreach ($old in $releases) {
-        if ($old.id -ne $release.id -and -not $old.draft -and $old.published_at -le $release.published_at) {
-            Invoke-RestMethod ($api + '/' + $old.id) -Method Delete -Headers $headers | Out-Null
-            Write-Output ('Removed older release ' + $old.tag_name + '; Git tag retained')
-        }
-    }
+    if ($latest.id -ne $release.id) { throw 'Latest release feed does not match the new release.' }
     Write-Output ('Published ' + $release.html_url + ' with ' + $assetName + ' only')
 } finally { $headers.Authorization = $null; $token = $null; $lines = $null; $passwordLine = $null }

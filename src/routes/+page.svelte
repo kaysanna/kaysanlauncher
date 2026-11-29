@@ -441,11 +441,12 @@
   onpointerdown={(e) => {
     // Menus close on a click anywhere else.
     const t = e.target as HTMLElement | null;
+    if (!t?.closest("[data-whatsnew]")) whatsNewOpen = false;
     if (t?.closest(".save-menu, .save-anchor, [data-menu-toggle]")) return;
     saveMenu = false;
     clientMenu = false;
   }}
-  onkeydown={(e) => { if (e.key === "Escape") { saveMenu = false; clientMenu = false; } }}
+  onkeydown={(e) => { if (e.key === "Escape") { saveMenu = false; clientMenu = false; whatsNewOpen = false; } }}
 />
 
 <div class="app liquid-glass-backdrop" data-game={selected}>
@@ -719,7 +720,33 @@
           <div class="hero-top">
             <div>
               <h1 class="title">{g.title}</h1>
-              <p class="subtitle">{g.subtitle}</p>
+              <div class="subtitle-row">
+                {#if layout === 'line' && g.changes.length}
+                  {@const fresh = g.changes.filter((c) => c.incoming).length}
+                  <div class="whatsnew-anchor">
+                    <button class="star-btn" class:on={whatsNewOpen} data-whatsnew title={fresh ? `What's new · ${fresh} new` : "What's new"} aria-label="What's new" aria-expanded={whatsNewOpen} onclick={() => (whatsNewOpen = !whatsNewOpen)}>
+                      <svg viewBox="0 0 24 24"><path d="M12 3l2.2 5.6L20 9l-4.6 3.8L17 19l-5-3.2L7 19l1.6-6.2L4 9l5.8-.4z" /></svg>
+                      {#if fresh}<span class="dot info"></span>{/if}
+                    </button>
+                    {#if whatsNewOpen}
+                      <div class="whatsnew liquid-glass-menu" role="dialog" aria-label="What's new" data-whatsnew>
+                        <div class="card-label">What's new</div>
+                        <ul class="changes-list">
+                          {#each g.changes as c (c.hash)}
+                            <li class:incoming={c.incoming}>
+                              <span class="change-dot"></span>
+                              <span class="change-subject" title={c.subject}>{c.subject}</span>
+                              {#if c.incoming}<span class="change-tag">New</span>{/if}
+                              <span class="change-date">{ago(c.date)}</span>
+                            </li>
+                          {/each}
+                        </ul>
+                      </div>
+                    {/if}
+                  </div>
+                {/if}
+                <p class="subtitle">{g.subtitle}</p>
+              </div>
             </div>
           </div>
 
@@ -772,29 +799,6 @@
                   {:else if cu.version}Client {cu.version}
                   {:else}Client version unknown{/if}
                 </button>
-              {/if}
-              {#if g.changes.length}
-                <div class="whatsnew-anchor">
-                  <button class="info-chip" class:accent-chip={g.changes.filter((c) => c.incoming).length > 0} onclick={() => (whatsNewOpen = !whatsNewOpen)}>
-                    <svg viewBox="0 0 24 24"><path d="M12 3l2.2 5.6L20 9l-4.6 3.8L17 19l-5-3.2L7 19l1.6-6.2L4 9l5.8-.4z" /></svg>
-                    {g.changes.filter((c) => c.incoming).length > 0 ? `${g.changes.filter((c) => c.incoming).length} new` : "What's new"}
-                  </button>
-                  {#if whatsNewOpen}
-              <div class="whatsnew liquid-glass-menu" role="dialog" aria-label="What's new">
-                <div class="card-label">What's new</div>
-                <ul class="changes-list">
-                  {#each g.changes as c (c.hash)}
-                    <li class:incoming={c.incoming}>
-                      <span class="change-dot"></span>
-                      <span class="change-subject" title={c.subject}>{c.subject}</span>
-                      {#if c.incoming}<span class="change-tag">New</span>{/if}
-                      <span class="change-date">{ago(c.date)}</span>
-                    </li>
-                  {/each}
-                </ul>
-              </div>
-                  {/if}
-                </div>
               {/if}
             </div>
           {:else if layout === 'hover' || layout === 'cards'}
