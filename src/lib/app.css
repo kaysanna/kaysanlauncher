@@ -332,7 +332,14 @@ button.info-chip:hover { border-color: color-mix(in srgb, var(--accent) 60%, tra
 .action-chip { color: #fff; background: linear-gradient(155deg, color-mix(in srgb, var(--accent) 75%, transparent), color-mix(in srgb, var(--accent-2) 55%, transparent)); border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
 .accent-chip { color: var(--accent-2); }
 .muted-chip { color: var(--muted); }
-.whatsnew-anchor { position: relative; }
+.whatsnew-anchor { position: relative; display: flex; }
+/* "What's new" star, sitting on the subtitle line before the client name */
+.subtitle-row { display: flex; align-items: center; gap: 4px; margin-top: 6px; }
+.subtitle-row .subtitle { margin: 0; line-height: 26px; }
+.star-btn { position: relative; width: 26px; height: 26px; margin-left: -5px; padding: 0; border: 0; border-radius: 13px; background: transparent; display: grid; place-items: center; color: var(--glass-page-fg); opacity: 0.88; cursor: pointer; transition: background 140ms ease, opacity 140ms ease; }
+.star-btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.55)); }
+.star-btn:hover, .star-btn.on { opacity: 1; background: rgba(128, 128, 128, 0.18); }
+.star-btn .dot { top: 1px; right: 1px; width: 9px; height: 9px; }
 .whatsnew { position: absolute; top: calc(100% + 8px); left: 0; z-index: 10; width: 420px; padding: 12px 16px 8px; }
 .changes-list { list-style: none; margin: 6px 0 0; padding: 0; }
 .changes-list li { display: flex; align-items: center; gap: 10px; padding: 5px 0; font-size: 13px; color: var(--muted); }
