@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { inTauri, mockOverview, mockPrereqs } from './mock';
+import { inTauri, mockOverview, mockPrereqs, mockUpdateStatus, mockTaskEvents } from './mock';
 
 export interface Branch {
   name: string;
@@ -148,11 +148,11 @@ const previewApi: typeof realApi = {
   moveInstallRoot: async () => {},
   prereqs: async () => structuredClone(mockPrereqs),
   installPrereq: async () => {},
-  onTask: noop as any,
+  onTask: (async (fn: any) => mockTaskEvents(fn)) as any,
   onLog: noop as any,
   artwork: async () => [],
   artworkFolder: async () => '',
-  updateStatus: async () => ({ phase: 'ready', text: 'Update downloaded — Restart now to apply', version: 'v0.2.0', progress: 1 }),
+  updateStatus: async () => mockUpdateStatus() as any,
   updateCheck: async () => {},
   updateRestart: async () => {},
   onUpdate: noop as any,

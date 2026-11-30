@@ -3,7 +3,7 @@
   import '$lib/app.css';
   import { onMount, tick } from 'svelte';
   import { open as pickFolder } from '@tauri-apps/plugin-dialog';
-  import { openPath } from '@tauri-apps/plugin-opener';
+  import { openPath, openUrl } from '@tauri-apps/plugin-opener';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { glass } from '$lib/glass';
   import Backdrop from '$lib/Backdrop.svelte';
@@ -20,6 +20,13 @@
   type Confirm = { title: string; body: string; okLabel: string; danger?: boolean; remember?: string; run: (remember: boolean) => void };
 
   const win = inTauri ? getCurrentWindow() : null;
+
+  /** LiveMeter's download page (latest GitHub release), opened in the default browser. */
+  const LIVEMETER_URL = 'https://github.com/kaysanna/livemeter/releases/latest';
+  function openLiveMeter() {
+    if (inTauri) openUrl(LIVEMETER_URL).catch((e) => toast('error', String(e)));
+    else window.open(LIVEMETER_URL, '_blank', 'noopener');
+  }
   const CHECK_EVERY_MS = 15 * 60 * 1000;
 
   let ov = $state<Overview | null>(null);
@@ -668,6 +675,19 @@
                   <div class="progress"><span></span></div>
                 </div>
               {/if}
+            </div>
+
+            <div class="panel liquid-glass span-2" use:glass={{ blurRadius: 9 }}>
+              <h2 class="panel-title">Companion apps</h2>
+              <div class="setting">
+                <div class="grow">
+                  <div class="setting-name">LiveMeter</div>
+                  <div class="setting-desc">Live damage meter and combat reports for kaysanrooms, plus server admin tools. Download LiveMeter.exe from GitHub and run it; it updates itself.</div>
+                </div>
+                <div class="row gap-sm">
+                  <button class="btn ghost" onclick={openLiveMeter}>Get LiveMeter</button>
+                </div>
+              </div>
             </div>
 
             <div class="panel liquid-glass span-2" use:glass={{ blurRadius: 9 }}>

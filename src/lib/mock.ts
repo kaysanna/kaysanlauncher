@@ -49,3 +49,79 @@ export const mockPrereqs: Prereq[] = [
   { id: 'python', name: 'Python 3.9+', purpose: 'Generates client resources and runs the asset mirror', required: true, ok: true, found: 'Python 3.14.3', problem: null },
   { id: 'node', name: 'Node.js 22+', purpose: 'Combat log exports (optional)', required: false, ok: false, found: null, problem: null },
 ];
+
+// ── Tutorial scenes: ?scene=<name> in the browser preview shows one first-run step ──
+const scene = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('scene') : null;
+const zzz = mockOverview.games[1];
+const zzzReady = { version: '3.5.0', required: '3.5.0', state: 'current' as const, steps: [], patch_bytes: 0, full_version: '3.5.0', full_bytes: 0 };
+const zzzChanges = [
+  { hash: 'k1', subject: 'Update the 3.5.0 hotfix to revision 20911196', date: new Date(Date.now() - 50 * 60e3).toISOString(), incoming: true },
+  { hash: 'k2', subject: 'Restore 3.5.0 keybindings at login', date: new Date(Date.now() - 5 * 3600e3).toISOString(), incoming: true },
+  { hash: 'k3', subject: 'Restore assist counters in contribution scores', date: new Date(Date.now() - 2 * 86400e3).toISOString(), incoming: false },
+];
+const notInstalled = { installed: false, branch: 'kaysanroomswithparse', head: '', head_subject: '', head_date: '', behind: 0, ahead: 0, dirty: false };
+switch (scene) {
+  case 'welcome':
+    mockOverview.settings.root_chosen = false;
+    break;
+  case 'setup':
+    for (const p of mockPrereqs) if (p.required) Object.assign(p, { ok: false, found: null });
+    break;
+  case 'install':
+    Object.assign(zzz, { repo_status: notInstalled, client_path: null, client_ok: false, client_update: null, changes: [] });
+    break;
+  case 'installing':
+    Object.assign(zzz, { repo_status: notInstalled, client_path: null, client_ok: false, client_update: null, changes: [], busy: 'Downloading and building the servers' });
+    break;
+  case 'folder':
+    Object.assign(zzz, { client_path: null, client_ok: false, client_update: null });
+    break;
+  case 'get-game':
+    // no game folder yet; the launcher knows the server needs 3.5.0 and offers the full client
+    Object.assign(zzz, { client_path: null, client_ok: false, client_update: { version: null, required: '3.5.0', state: 'unknown', steps: [], patch_bytes: 0, full_version: '3.5.0', full_bytes: 80477188013 } });
+    break;
+  case 'client-update':
+    break; // the default data: client 3.4.5, server needs 3.5.0
+  case 'play':
+  case 'launcher-update':
+    Object.assign(zzz, { client_path: 'D:\\Games\\CNBetaWin3.5.0', client_update: zzzReady });
+    break;
+  case 'update-play':
+    Object.assign(zzz, { client_path: 'D:\\Games\\CNBetaWin3.5.0', client_update: zzzReady, changes: zzzChanges, repo_status: { ...zzz.repo_status, behind: 2 } });
+    break;
+  case 'playing':
+    Object.assign(zzz, { client_path: 'D:\\Games\\CNBetaWin3.5.0', client_update: zzzReady, running: true });
+    break;
+  // Azurepro (official JP client, no client download in the launcher)
+  case 'az-install':
+    Object.assign(mockOverview.games[0], { repo_status: { ...notInstalled, branch: 'main' }, client_path: null, client_ok: false, changes: [] });
+    break;
+  case 'az-folder':
+    Object.assign(mockOverview.games[0], { client_path: null, client_ok: false, repo_status: { ...mockOverview.games[0].repo_status, behind: 0 } });
+    break;
+  case 'az-play':
+  case 'az-setaside':
+    Object.assign(mockOverview.games[0], { repo_status: { ...mockOverview.games[0].repo_status, behind: 0 }, changes: mockOverview.games[0].changes.map((c) => ({ ...c, incoming: false })) });
+    break;
+  case 'az-updates':
+    break; // the default data: two server updates waiting
+}
+
+/** Task events for the preview: the set-aside scene replays the prompt Play shows for a folder the official launcher touched. */
+export function mockTaskEvents(fn: (e: any) => void) {
+  if (scene === 'az-setaside') {
+    setTimeout(() => fn({
+      key: 'azurepro', action: 'launch', state: 'confirm_set_aside', phase: null, progress: null, detail: null,
+      message: 'This game folder has resources downloaded by the official launcher. They need to be set aside (renamed, nothing is deleted) before the private server can use this folder.',
+    }), 1500);
+  }
+  return () => {};
+}
+if (scene) mockOverview.games.forEach((g) => { if (!g.busy) g.last_checked = Date.now(); });
+
+/** Launcher self-update state for the preview; only the update scene shows a ready update. */
+export function mockUpdateStatus() {
+  return scene && scene !== 'launcher-update'
+    ? { phase: 'idle', text: '', version: null, progress: 0 }
+    : { phase: 'ready', text: 'Update downloaded — Restart now to apply', version: 'v0.2.0', progress: 1 };
+}

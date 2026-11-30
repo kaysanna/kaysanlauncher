@@ -13,6 +13,14 @@
     "core:window:allow-start-dragging",
     "dialog:allow-open",
     {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        {
+          "url": "https://github.com/kaysanna/livemeter/*"
+        }
+      ]
+    },
+    {
       "identifier": "opener:allow-open-path",
       "allow": [
         {
