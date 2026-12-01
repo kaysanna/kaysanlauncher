@@ -630,9 +630,16 @@ fn run_action(ctx: &Ctx, g: &'static GameDef, action: &str, opts: &StartOpts) ->
             }
             if action == "tc_apply" {
                 ctx.phase("save", "Swapping in the TC standard save");
-                let kept = tcsave::apply(g, &dir)?;
-                ctx.log(&format!("Your save was kept as {kept}"));
-                Ok(Outcome::Done(format!("TC standard save in use. Your save was kept as {kept}.")))
+                match tcsave::apply(g, &dir)? {
+                    tcsave::Applied::Kept(kept) => {
+                        ctx.log(&format!("Your save was kept as {kept}"));
+                        Ok(Outcome::Done(format!("TC standard save in use. Your save was kept as {kept}.")))
+                    }
+                    tcsave::Applied::Upgraded => {
+                        ctx.log("Replaced the older TC standard save with the current one.");
+                        Ok(Outcome::Done("The TC standard save is up to date. Swap back still returns to your own save.".into()))
+                    }
+                }
             } else {
                 ctx.phase("save", "Swapping your original save back");
                 let kept = tcsave::restore(g, &dir)?;

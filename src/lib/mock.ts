@@ -24,7 +24,7 @@ export const mockOverview: Overview = {
         { hash: "a3", subject: "Read the Kibo Innate from gene pos 1 in the build row", date: new Date(Date.now()-3*3600e3).toISOString(), incoming: false },
         { hash: "a4", subject: "Translate the remaining Settings labels", date: new Date(Date.now()-26*3600e3).toISOString(), incoming: false },
       ],
-      save: { exists: true, tc_active: false, latest_backup: null }, needs_build: false, build_secs: null, last_checked: Date.now() - 4 * 60e3, running: false, busy: null,
+      save: { exists: true, tc_active: false, tc_outdated: false, latest_backup: null }, needs_build: false, build_secs: null, last_checked: Date.now() - 4 * 60e3, running: false, busy: null,
       client_path: 'D:\\Games\\AZUPRO_JP', client_ok: true, client_hint: 'The official JP game folder that contains GameAssembly.dll', client_marker: 'GameAssembly.dll', client_update: null,
     },
     {
@@ -36,7 +36,7 @@ export const mockOverview: Overview = {
       path: '', branch: 'kaysanroomswithparse',
       repo_status: { installed: true, branch: 'kaysanroomswithparse', head: 'a0a9e19', head_subject: 'Restore assist counters in 3.4.5 contribution scores', head_date: new Date(Date.now() - 2 * 86400e3).toISOString(), behind: 0, ahead: 0, dirty: false },
       changes: [],
-      save: { exists: true, tc_active: false, latest_backup: null }, needs_build: false, build_secs: null, last_checked: Date.now() - 60e3, running: false, busy: null,
+      save: { exists: true, tc_active: false, tc_outdated: false, latest_backup: null }, needs_build: false, build_secs: null, last_checked: Date.now() - 60e3, running: false, busy: null,
       client_path: 'D:\\Games\\CNBetaWin3.4.5', client_ok: true, client_hint: 'The CNBetaWin3.5.0 folder that contains ZenlessZoneZeroBeta.exe', client_marker: 'ZenlessZoneZeroBeta.exe',
       client_update: { version: '3.4.5', required: '3.5.0', state: 'patch', steps: ['3.4.5 → 3.5.0'], patch_bytes: 3060960595, full_version: '3.5.0', full_bytes: 80477188013 },
     },

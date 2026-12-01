@@ -329,6 +329,15 @@
   function askTcSwap(g: GameStatus) {
     saveMenu = false;
     const file = g.id === 'azurepro' ? 'active.bin' : 'USD_666.bin';
+    if (g.save.tc_outdated) {
+      confirm = {
+        title: 'Update the TC standard save?',
+        body: `An older version of the TC standard save is in use. It's replaced with the current one (it has none of your own progress). Your own save stays set aside, so Swap back still returns to it.`,
+        okLabel: 'Update',
+        run: () => run(g, 'tc_apply'),
+      };
+      return;
+    }
     confirm = {
       title: 'Use the TC standard save?',
       body: `The servers are stopped and ${file} is swapped for the TC standard save. Your save is kept as ${file}.beforetcswap<time>, which the server ignores, and you can swap back any time.`,
@@ -962,7 +971,7 @@
             <div class="save-anchor">
               <button class="icon-btn" class:on={saveMenu} title="TC standard save" aria-label="TC standard save" disabled={!g.repo_status.installed} onclick={(e) => toggleSaveMenu(e.currentTarget)}>
                 <svg viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5z" /><path d="M8 4v5h7V4M8 20v-6h8v6" /></svg>
-                {#if g.save.tc_active}<span class="dot info"></span>{/if}
+                {#if g.save.tc_active || g.save.tc_outdated}<span class="dot info"></span>{/if}
               </button>
             </div>
             {#if g.repo_status.installed}
@@ -993,10 +1002,11 @@
             <p class="save-state">
               {#if !g.save.exists}No save yet. Launch the game and log in once first.
               {:else if g.save.tc_active}The TC standard save is in use.
+              {:else if g.save.tc_outdated}An older TC standard save is in use.
               {:else}Your own save is in use.{/if}
             </p>
             <button class="menu-item" role="menuitem" disabled={!g.save.exists || g.save.tc_active || !!g.busy || g.running} onclick={() => askTcSwap(g)}>
-              Use TC standard save
+              {g.save.tc_outdated ? 'Update TC standard save' : 'Use TC standard save'}
             </button>
             <button class="menu-item" role="menuitem" disabled={!g.save.latest_backup || !!g.busy || g.running} onclick={() => askTcRestore(g)}>
               Swap back to my save
