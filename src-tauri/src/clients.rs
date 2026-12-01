@@ -59,8 +59,102 @@ pub struct Patch {
     pub from: String,
     pub to: String,
     pub url: String,
+    /// Other places the same file can be downloaded from, tried in order after `url`.
+    #[serde(default)]
+    pub mirrors: Vec<String>,
     pub size: u64,
+    /// `size` is only an estimate (the exact size wasn't known when the link was added);
+    /// the server's reported size is used instead.
+    #[serde(default)]
+    pub approx: bool,
     pub sha256: Option<String>,
+}
+
+impl Patch {
+    pub fn urls(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.url.as_str()).chain(self.mirrors.iter().map(String::as_str))
+    }
+}
+
+// ─────────────────────────── link checks ───────────────────────────
+
+/// Whether a download link still works. Community links come and go, so every link is
+/// checked before a download starts.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Link {
+    /// Reachable; the size the server reports, if it says.
+    Up(Option<u64>),
+    /// Not usable right now, with a short reason for the player.
+    Down(String),
+}
+
+fn host(url: &str) -> &str {
+    url.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or(url)
+}
+
+/// Ask for the first byte of `url` (works on servers that refuse HEAD).
+pub fn probe(url: &str) -> Link {
+    if !url.starts_with("https://") {
+        return Link::Down("it isn't an HTTPS link".into());
+    }
+    check_link(url)
+}
+
+fn check_link(url: &str) -> Link {
+    let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout(Duration::from_secs(20)).build();
+    match agent.get(url).set("User-Agent", "KaysanLauncher").set("Range", "bytes=0-0").call() {
+        Ok(r) => {
+            // 206: "bytes 0-0/<total>". 200: the server ignored Range and sends the whole file.
+            let size = if r.status() == 206 {
+                r.header("Content-Range").and_then(|v| v.rsplit('/').next()).and_then(|v| v.trim().parse().ok())
+            } else {
+                r.header("Content-Length").and_then(|v| v.trim().parse().ok())
+            };
+            Link::Up(size)
+        }
+        Err(ureq::Error::Status(code, _)) => Link::Down(match code {
+            404 | 410 => format!("the file is gone (HTTP {code})"),
+            401 | 403 | 451 => format!("access to the file was removed (HTTP {code})"),
+            429 => "the site is limiting downloads right now (HTTP 429)".into(),
+            _ if code >= 500 => format!("the site isn't working right now (HTTP {code})"),
+            _ => format!("the site refused the download (HTTP {code})"),
+        }),
+        Err(ureq::Error::Transport(t)) => Link::Down(match t.kind() {
+            ureq::ErrorKind::Dns => "the site no longer exists or can't be found".into(),
+            ureq::ErrorKind::ConnectionFailed => "the site isn't responding".into(),
+            _ => format!("the site can't be reached ({t})"),
+        }),
+    }
+}
+
+/// The first working link for a file, with its size; or, when every link is down, a
+/// message for the player naming each host and why.
+pub fn first_working<'a>(urls: impl IntoIterator<Item = &'a str>, expected: u64, approx: bool) -> Result<(&'a str, u64), String> {
+    pick(urls, expected, approx, probe)
+}
+
+fn pick<'a>(urls: impl IntoIterator<Item = &'a str>, expected: u64, approx: bool, probe: impl Fn(&str) -> Link) -> Result<(&'a str, u64), String> {
+    let mut reasons = Vec::new();
+    for url in urls {
+        match probe(url) {
+            Link::Up(reported) => match reported {
+                Some(s) if approx || s == expected => return Ok((url, s)),
+                // A different size means the link now serves some other file.
+                Some(s) => reasons.push(format!("{}: the file there has changed ({} instead of {})", host(url), gib(s), gib(expected))),
+                None if approx => reasons.push(format!("{}: the size of the file is unknown", host(url))),
+                None => return Ok((url, expected)),
+            },
+            Link::Down(why) => reasons.push(format!("{}: {why}", host(url))),
+        }
+    }
+    Err(reasons.join("; "))
+}
+
+/// The player-facing message when a download link (and every mirror) is down.
+pub fn link_down_message(what: &str, reasons: &str, fallback: &str) -> String {
+    format!(
+        "The download link for {what} is down. {reasons}. These links don't stay up forever. Ask in the Discord for a new link{fallback}."
+    )
 }
 
 pub fn bundled_index() -> Index {
@@ -639,6 +733,72 @@ mod tests {
 
     fn gi() -> GameIndex {
         bundled_index().games.remove("kaysanrooms").expect("kaysanrooms entry")
+    }
+
+    /// Answers `/ok` with a 1000-byte file (206 + Content-Range), `/gone` with 404.
+    fn link_server() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let reply = if req.starts_with("GET /ok ") {
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/1000\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx".to_string()
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                };
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[test]
+    fn dead_links_fall_back_to_mirrors_and_explain_themselves() {
+        let base = link_server();
+        let (ok, gone) = (format!("{base}/ok"), format!("{base}/gone"));
+        assert_eq!(check_link(&ok), Link::Up(Some(1000)));
+        assert!(matches!(check_link(&gone), Link::Down(ref w) if w.contains("404")));
+        // A dead primary falls back to the working mirror.
+        assert_eq!(pick([gone.as_str(), ok.as_str()], 1000, false, check_link), Ok((ok.as_str(), 1000)));
+        // Every link down: one reason per host.
+        let err = pick([gone.as_str(), gone.as_str()], 1000, false, check_link).unwrap_err();
+        assert_eq!(err.matches("the file is gone (HTTP 404)").count(), 2);
+        // A link serving a different file is not used, unless the listed size is only an estimate.
+        assert!(pick([ok.as_str()], 999, false, check_link).unwrap_err().contains("changed"));
+        assert_eq!(pick([ok.as_str()], 999, true, check_link), Ok((ok.as_str(), 1000)));
+        // Nothing listening there at all.
+        let closed = { let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); format!("http://{}/x", l.local_addr().unwrap()) };
+        assert!(matches!(check_link(&closed), Link::Down(_)));
+        assert!(matches!(probe("http://example.com/x"), Link::Down(_)), "non-HTTPS links are refused");
+        let msg = link_down_message("the 3.4.3 → 3.4.4 update", "zzz.adri.moe: the file is gone (HTTP 404)", "");
+        assert!(msg.contains("is down") && msg.contains("Discord"));
+    }
+
+    /// Network check of the listed links: `cargo test --lib live_links -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_links() {
+        let idx = bundled_index();
+        for p in &idx.games["kaysanrooms"].patches {
+            match first_working(p.urls(), p.size, p.approx) {
+                Ok((url, size)) => println!("{} → {}: up ({url}, {size} bytes)", p.from, p.to),
+                Err(why) => println!("{} → {}: {}", p.from, p.to, link_down_message(&format!("the {} → {} update", p.from, p.to), &why, ", or use Install new client to download the full 3.5.0 client")),
+            }
+        }
+    }
+
+    #[test]
+    fn bundled_index_chains_old_clients_to_current() {
+        let idx = bundled_index();
+        let gi = &idx.games["kaysanrooms"];
+        let steps = chain(gi, "3.4.1", &gi.current).expect("3.4.1 reaches the current client");
+        assert_eq!(steps.iter().map(|p| p.to.as_str()).collect::<Vec<_>>(), ["3.4.2", "3.4.3", "3.4.4", "3.4.5", "3.5.0"]);
+        assert_eq!(steps[0].urls().count(), 2, "3.4.1 → 3.4.2 has a mirror");
+        assert!(gi.patches.iter().all(|p| p.url.starts_with("https://") && p.size > 0));
     }
 
     #[test]

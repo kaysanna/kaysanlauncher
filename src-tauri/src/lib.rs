@@ -702,17 +702,40 @@ fn step_client_update(ctx: &Ctx, g: &GameDef) -> Result<Outcome, String> {
     std::fs::create_dir_all(&downloads).map_err(|e| format!("Can't create {}: {e}", downloads.display()))?;
     let zift = clients::zift_exe(&ctx.st.tools)?;
     let aria2 = clients::aria2_exe(&ctx.st.tools)?;
-    let n = steps.len();
-    for (i, p) in steps.into_iter().enumerate() {
-        let tag = if n > 1 { format!(" ({}/{n})", i + 1) } else { String::new() };
+    // Check every link in the chain before downloading anything, so a dead link further
+    // along is reported now rather than after gigabytes of earlier updates.
+    ctx.phase("check", "Checking the download links");
+    let full_hint = format!(", or use Install new client to download the full {} client", gi.current);
+    let mut plan = Vec::new();
+    for p in steps {
         let name = p.url.rsplit('/').next().filter(|s| s.ends_with(".ziff")).unwrap_or("update.ziff");
         let file = downloads.join(name);
+        if !p.approx && clients::is_complete(&file, p.size) {
+            plan.push((p, file, p.url.clone(), p.size));
+            continue;
+        }
+        match clients::first_working(p.urls(), p.size, p.approx) {
+            Ok((url, size)) => {
+                if url != p.url {
+                    ctx.log(&format!("Using a mirror for {} → {}: {url}", p.from, p.to));
+                }
+                plan.push((p, file, url.to_string(), size));
+            }
+            Err(why) => {
+                ctx.log(&format!("⚠ {} → {} link down: {why}", p.from, p.to));
+                return Err(clients::link_down_message(&format!("the {} → {} update", p.from, p.to), &why, &full_hint));
+            }
+        }
+    }
+    let n = plan.len();
+    for (i, (p, file, url, size)) in plan.into_iter().enumerate() {
+        let tag = if n > 1 { format!(" ({}/{n})", i + 1) } else { String::new() };
         let partial = clients::partial_bytes(&file);
-        let already = clients::is_complete(&file, p.size);
+        let already = clients::is_complete(&file, size);
         if !already {
             if let Some(free) = clients::free_bytes(&downloads) {
                 // The rest of the download plus room for Zift's working files.
-                let need = p.size.saturating_sub(partial) + (2 << 30);
+                let need = size.saturating_sub(partial) + (2 << 30);
                 if free < need {
                     return Err(format!(
                         "Not enough disk space on {}: the update needs about {}, {} is free.",
@@ -725,11 +748,25 @@ fn step_client_update(ctx: &Ctx, g: &GameDef) -> Result<Outcome, String> {
         }
         let msg = format!("Downloading the {} → {} update{tag}", p.from, p.to);
         ctx.phase("client-download", &msg);
-        ctx.log(&format!("{} → {}", p.url, file.display()));
-        clients::download_aria2(&aria2, &ctx.path_env, &p.url, &file, p.size, &mut clients::Transfer {
+        ctx.log(&format!("{url} → {}", file.display()));
+        clients::download_aria2(&aria2, &ctx.path_env, &url, &file, size, &mut clients::Transfer {
             cancelled: &|| ctx.cancelled(),
             progress: &mut |d, t, s| ctx.progress("client-download", &msg, d as f64 * 100.0 / t as f64, transfer_detail(d, t, s)),
             log: &|l| ctx.log(l),
+        })
+        .map_err(|e| {
+            // A link can go down mid-download; say so instead of "try again".
+            if e == clients::CANCELLED {
+                return e;
+            }
+            match clients::probe(&url) {
+                clients::Link::Down(why) => clients::link_down_message(
+                    &format!("the {} → {} update", p.from, p.to),
+                    &format!("{}: {why}", url.split('/').nth(2).unwrap_or(&url)),
+                    &format!(" (the part already downloaded is kept){full_hint}"),
+                ),
+                clients::Link::Up(_) => e,
+            }
         })?;
         if let Some(sum) = &p.sha256 {
             let m = format!("Checking the download{tag}");
@@ -825,6 +862,11 @@ fn step_client_full(ctx: &Ctx, g: &GameDef, dest: Option<&str>) -> Result<Outcom
     let partial = clients::partial_bytes(&zip);
     let downloaded = clients::is_complete(&zip, full.size);
     if !downloaded {
+        let what = format!("the full {} client", full.version);
+        if let Err(why) = clients::first_working([full.url.as_str()], full.size, false) {
+            ctx.log(&format!("⚠ full client link down: {why}"));
+            return Err(clients::link_down_message(&what, &why, ""));
+        }
         if let Some(free) = clients::free_bytes(&dest) {
             // The archive and its extracted copy both exist until the archive is removed.
             let need = full.size.saturating_sub(partial) + full.size + (2 << 30);
@@ -845,6 +887,14 @@ fn step_client_full(ctx: &Ctx, g: &GameDef, dest: Option<&str>) -> Result<Outcom
             cancelled: &|| ctx.cancelled(),
             progress: &mut |d, t, s| ctx.progress("client-download", &msg, d as f64 * 100.0 / t as f64, transfer_detail(d, t, s)),
             log: &|l| ctx.log(l),
+        })
+        .map_err(|e| match (e == clients::CANCELLED, clients::probe(&full.url)) {
+            (false, clients::Link::Down(why)) => clients::link_down_message(
+                &what,
+                &format!("{}: {why}", full.url.split('/').nth(2).unwrap_or(&full.url)),
+                " (the part already downloaded is kept)",
+            ),
+            _ => e,
         })?;
     }
     if let Some(sum) = &full.sha256 {
