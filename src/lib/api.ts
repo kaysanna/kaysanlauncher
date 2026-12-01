@@ -36,7 +36,7 @@ export interface GameStatus {
   branch: string;
   repo_status: RepoStatus;
   changes: Commit[];
-  save: { exists: boolean; tc_active: boolean; latest_backup: string | null };
+  save: { exists: boolean; tc_active: boolean; tc_outdated: boolean; latest_backup: string | null };
   needs_build: boolean;
   build_secs: number | null;
   last_checked: number | null;

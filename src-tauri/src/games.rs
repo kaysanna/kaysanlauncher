@@ -47,6 +47,9 @@ pub struct GameDef {
     pub ports: &'static [(u16, bool)],
     /// The TC standard save shipped with the launcher, swapped in on request.
     pub tc_save: &'static [u8],
+    /// SHA-256 (hex) of earlier TC standard saves, so a player still on one gets it
+    /// upgraded in place rather than set aside as if it were their own save.
+    pub tc_previous: &'static [&'static str],
 }
 
 pub const GAMES: &[GameDef] = &[
@@ -73,6 +76,7 @@ pub const GAMES: &[GameDef] = &[
         // cdnsv and gamesv (server\scripts\play.ps1)
         ports: &[(20001, false), (20002, false)],
         tc_save: include_bytes!("../assets/tc/azurepro-active.bin"),
+        tc_previous: &[],
     },
     GameDef {
         id: "kaysanrooms",
@@ -98,6 +102,8 @@ pub const GAMES: &[GameDef] = &[
         // dispatch, SDK and asset mirror (TCP); game and control (UDP) - scripts\Start-Services.ps1
         ports: &[(12401, false), (20100, false), (18080, false), (20501, true), (15810, true)],
         tc_save: include_bytes!("../assets/tc/kaysanrooms-USD_666.bin"),
+        // 0.1.4–0.1.10 (before Cecilia).
+        tc_previous: &["c131d9e6e5bbbdba0a2d753d544cfe7a65fb9f9c65be8a600abb4d88b1f1fa29"],
     },
 ];
 
