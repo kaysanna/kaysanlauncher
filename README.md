@@ -1,6 +1,6 @@
 # Kaysan Launcher
 
-![Kaysan Launcher on the Azurepro tab, with Cathbelle as the background](docs/screenshot.webp)
+![Kaysan Launcher on the Azurepro tab, with Lan Xiangzi as the background](docs/screenshot.webp)
 
 A Windows launcher for two private servers:
 
