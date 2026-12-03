@@ -1,5 +1,7 @@
 # Kaysan Launcher
 
+![Kaysan Launcher on the Azurepro tab, with Cathbelle as the background](docs/screenshot.webp)
+
 A Windows launcher for two private servers:
 
 - **Azurepro** — [gitlab.com/na-group9403544/azurepro](https://gitlab.com/na-group9403544/azurepro) (`main`)
