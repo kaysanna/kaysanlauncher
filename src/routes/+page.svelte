@@ -113,6 +113,7 @@
   type InfoLayout = 'cards' | 'line' | 'bar' | 'drawer' | 'hover';
   let layout = $state<InfoLayout>((load('info-layout', 'line') as InfoLayout));
   let caption = $state(load('art-caption', '0') === '1');
+  let artAlive = $state(load('art-alive', '0') === '1');
   let artName = $state<string | null>(null);
   let drawerOpen = $state(false);
   let whatsNewOpen = $state(false);
@@ -499,7 +500,7 @@
 
 <div class="app liquid-glass-backdrop" data-game={selected}>
   {#key `${selected}:${artKey}:${game?.repo_status.installed ?? false}`}
-    <Backdrop game={selected} enabled={showArt} bind:current={artName} />
+    <Backdrop game={selected} enabled={showArt} alive={artAlive} bind:current={artName} />
   {/key}
   <!-- title bar -->
   <header class="titlebar" data-tauri-drag-region>
@@ -692,6 +693,13 @@
                   {/each}
                 </div>
               </div>
+              <label class="setting">
+                <div>
+                  <div class="setting-name">Living background</div>
+                  <div class="setting-desc">The artwork slowly drifts and zooms. Uses more CPU and GPU while the launcher is open.</div>
+                </div>
+                <input type="checkbox" class="switch" checked={artAlive} onchange={(e) => { artAlive = e.currentTarget.checked; remember('art-alive', artAlive ? '1' : '0'); }} />
+              </label>
               <label class="setting">
                 <div>
                   <div class="setting-name">Artwork caption</div>
