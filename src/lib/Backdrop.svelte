@@ -104,12 +104,12 @@
     object-fit: cover;
     object-position: 50% 50%;
     opacity: 0;
-    transform: scale(1.015);
-    transition: opacity 1.6s ease, transform 26s linear;
+    /* Crossfade only. A slow zoom here never stopped (the art changes every 24s), and
+       every glass panel refracts the art, so it kept the GPU redrawing every frame. */
+    transition: opacity 1.6s ease;
   }
   img.on {
     opacity: 1;
-    transform: scale(1);
   }
   /* A light shade only: the art keeps its colour, and the panels' own smoked glass
      (app.css) carries the legibility. Slightly deeper behind the title (top-left)
@@ -122,6 +122,6 @@
       color-mix(in srgb, var(--glass-page-bg) 14%, transparent);
   }
   @media (prefers-reduced-motion: reduce) {
-    img { transition: opacity 0.4s ease; transform: none; }
+    img { transition: opacity 0.4s ease; }
   }
 </style>
