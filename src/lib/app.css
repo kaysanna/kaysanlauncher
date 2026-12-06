@@ -438,3 +438,25 @@ button.info-chip:hover { border-color: color-mix(in srgb, var(--accent) 60%, tra
 .setup-page .setup-actions { justify-content: center; }
 .setup-page > .companion-lead { margin-top: 8px; color: var(--glass-page-fg); font-weight: 600; }
 .setting-desc.mono-path { word-break: break-all; user-select: text; }
+
+/* Living background: now and then a soft shine sweeps across each glass panel, like light
+   catching real glass. Panels are staggered so they don't all flash at once. */
+.app.living .liquid-glass::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background: linear-gradient(105deg, transparent 38%, rgba(255, 255, 255, 0.14) 48%, rgba(255, 255, 255, 0.05) 54%, transparent 62%);
+  transform: translateX(-130%);
+  animation: glint 15s ease-in-out infinite;
+}
+.app.living .liquid-glass:nth-child(2n)::after { animation-delay: -4s; }
+.app.living .liquid-glass:nth-child(3n)::after { animation-delay: -9s; }
+@keyframes glint {
+  0%, 84% { transform: translateX(-130%); }
+  100% { transform: translateX(130%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app.living .liquid-glass::after { animation: none; display: none; }
+}
