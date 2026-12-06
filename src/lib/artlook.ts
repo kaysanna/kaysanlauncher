@@ -1,6 +1,6 @@
 // Reads a small copy of a background picture to guess where the character's face is
-// (so the living background can drift toward it) and which colour dominates it (so the
-// glow behind the glass can match). Pure guesswork from pixels: no model, no network.
+// (so the living background can breathe and sway around it). Pure guesswork from pixels:
+// no model, no network.
 
 export interface ArtLook {
   /** Focus point in percent of the picture (the drift zooms toward it). */
