@@ -21,11 +21,12 @@
 
   const win = inTauri ? getCurrentWindow() : null;
 
-  /** LiveMeter's download page (latest GitHub release), opened in the default browser. */
+  /** Companion apps' download pages (latest GitHub release), opened in the default browser. */
   const LIVEMETER_URL = 'https://github.com/kaysanna/livemeter/releases/latest';
-  function openLiveMeter() {
-    if (inTauri) openUrl(LIVEMETER_URL).catch((e) => toast('error', String(e)));
-    else window.open(LIVEMETER_URL, '_blank', 'noopener');
+  const AZURECTL_URL = 'https://github.com/kaysanna/azurectl/releases/latest';
+  function openDownload(url: string) {
+    if (inTauri) openUrl(url).catch((e) => toast('error', String(e)));
+    else window.open(url, '_blank', 'noopener');
   }
   const CHECK_EVERY_MS = 15 * 60 * 1000;
 
@@ -694,7 +695,16 @@
                   <div class="setting-desc">Live damage meter and combat reports for kaysanrooms, plus server admin tools. Download LiveMeter.exe from GitHub and run it; it updates itself.</div>
                 </div>
                 <div class="row gap-sm">
-                  <button class="btn ghost" onclick={openLiveMeter}>Get LiveMeter</button>
+                  <button class="btn ghost" onclick={() => openDownload(LIVEMETER_URL)}>Get LiveMeter</button>
+                </div>
+              </div>
+              <div class="setting">
+                <div class="grow">
+                  <div class="setting-name">AzureCTL</div>
+                  <div class="setting-desc">Admin controls for the Azurepro server: characters, gear, Anima, Kibo and World Difficulty. Download AzureCTL.exe from GitHub and run it; it updates itself.</div>
+                </div>
+                <div class="row gap-sm">
+                  <button class="btn ghost" onclick={() => openDownload(AZURECTL_URL)}>Get AzureCTL</button>
                 </div>
               </div>
             </div>
