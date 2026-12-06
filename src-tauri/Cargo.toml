@@ -1,6 +1,6 @@
 [package]
 name = "kaysanlauncher"
-version = "0.1.13"
+version = "0.1.14"
 description = "Launcher for the Azurepro and kaysanrooms private servers"
 authors = ["kaysanlauncher contributors"]
 edition = "2021"
