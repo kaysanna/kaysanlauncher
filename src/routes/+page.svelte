@@ -696,7 +696,7 @@
               <label class="setting">
                 <div>
                   <div class="setting-name">Living background</div>
-                  <div class="setting-desc">The character gently breathes and their hair and clothes sway, and new pictures come into focus. Uses more CPU and GPU while the launcher is open.</div>
+                  <div class="setting-desc">The artwork slowly drifts and zooms. Uses more CPU and GPU while the launcher is open.</div>
                 </div>
                 <input type="checkbox" class="switch" checked={artAlive} onchange={(e) => { artAlive = e.currentTarget.checked; remember('art-alive', artAlive ? '1' : '0'); }} />
               </label>

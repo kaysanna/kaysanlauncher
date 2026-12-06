@@ -5,21 +5,19 @@
   import type { Artwork } from './api';
   import { artPrefs, isShown } from './artprefs.svelte';
   import { artworkFor, artSrc } from './art';
-  import { lookAt } from './artlook';
-  import LivingArt, { type Layer } from './LivingArt.svelte';
 
-  // `alive` (Settings > Living background): the character breathes and their hair and
-  // clothes sway (WebGL grid mesh), and new pictures come into focus from a blur. Off by
-  // default: every glass panel refracts the art, so any motion behind them makes the GPU
-  // redraw each panel.
+  // `alive`: the art slowly drifts and zooms. Off by default: every glass panel refracts
+  // the art, so any motion behind them makes the GPU redraw each panel every frame.
   let { game, enabled = true, alive = false, current = $bindable(null) }: { game: string; enabled?: boolean; alive?: boolean; current?: string | null } = $props();
 
   let all = $state<Artwork[]>([]);
   let layers = $state<[string | null, string | null]>([null, null]);
-  // What the WebGL picture needs per layer; when WebGL can't run, plain images with a CSS blur-in are used.
-  let living = $state<[Layer | null, Layer | null]>([null, null]);
-  let glFailed = $state(false);
-  let useGl = $derived(alive && !glFailed);
+  // A different drift for each image, so consecutive pictures don't move alike.
+  let drifts = $state<[string, string]>(['', '']);
+  function randomDrift() {
+    const r = (n: number) => ((Math.random() * 2 - 1) * n).toFixed(2);
+    return `--dx0:${r(1.6)}%;--dy0:${r(1.2)}%;--dx1:${r(1.6)}%;--dy1:${r(1.2)}%;--drift:${(34 + Math.random() * 14).toFixed(1)}s`;
+  }
   let front = $state(0);
   let index = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -40,10 +38,9 @@
     const src = artSrc(a.path);
     const img = new Image();
     img.onload = () => {
-      const look = lookAt(img);
       const back = front === 0 ? 1 : 0;
       layers[back] = src;
-      living[back] = { src, fx: look.fx, fy: look.fy, seed: Math.random() * 6 };
+      drifts[back] = randomDrift();
       front = back;
       current = a.name;
     };
@@ -62,7 +59,6 @@
     const on = enabled;
     all = [];
     layers = [null, null];
-    living = [null, null];
     if (!on) return;
     let cancelled = false;
     artworkFor(id)
@@ -90,21 +86,13 @@
     if (list.length > 1 && seconds > 0) timer = setInterval(next, seconds * 1000);
     return () => clearInterval(timer);
   });
-
-  const reducedMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 </script>
 
 {#if art.length}
   <div class="backdrop-art" class:alive aria-hidden="true">
-    <div class="stage">
-      {#if useGl && !reducedMotion}
-        <LivingArt layers={living} {front} onfail={() => (glFailed = true)} />
-      {:else}
-        {#each layers as src, i (i)}
-          {#if src}<img class:on={front === i} {src} alt="" draggable="false" />{/if}
-        {/each}
-      {/if}
-    </div>
+    {#each layers as src, i (i)}
+      {#if src}<img class:on={front === i} {src} style={alive ? drifts[i] : undefined} alt="" draggable="false" />{/if}
+    {/each}
     <div class="shade"></div>
   </div>
 {/if}
@@ -117,10 +105,6 @@
     pointer-events: none;
     overflow: hidden;
   }
-  .stage {
-    position: absolute;
-    inset: 0;
-  }
   img {
     position: absolute;
     inset: 0;
@@ -129,19 +113,21 @@
     object-fit: cover;
     object-position: 50% 50%;
     opacity: 0;
-    /* Crossfade only when still. Motion behind the glass costs a redraw of every panel. */
+    /* Crossfade only. A slow zoom here never stopped (the art changes every 24s), and
+       every glass panel refracts the art, so it kept the GPU redrawing every frame. */
     transition: opacity 1.6s ease;
   }
   img.on {
     opacity: 1;
   }
-  /* Living background without WebGL: new pictures come into focus from a soft blur. */
+  /* Living background: a slow drift and breathe, back and forth. Slightly zoomed in so
+     the edges never show while it pans. */
   .alive img {
-    filter: blur(14px);
-    transition: opacity 1.6s ease, filter 2.4s ease;
+    animation: drift var(--drift, 40s) ease-in-out infinite alternate;
   }
-  .alive img.on {
-    filter: blur(0);
+  @keyframes drift {
+    from { transform: scale(1.06) translate(var(--dx0, 0%), var(--dy0, 0%)); }
+    to { transform: scale(1.11) translate(var(--dx1, 0%), var(--dy1, 0%)); }
   }
   /* A light shade only: the art keeps its colour, and the panels' own smoked glass
      (app.css) carries the legibility. Slightly deeper behind the title (top-left)
@@ -155,6 +141,6 @@
   }
   @media (prefers-reduced-motion: reduce) {
     img { transition: opacity 0.4s ease; }
-    .alive img { filter: none; }
+    .alive img { animation: none; }
   }
 </style>
