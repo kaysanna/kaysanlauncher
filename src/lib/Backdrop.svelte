@@ -6,10 +6,18 @@
   import { artPrefs, isShown } from './artprefs.svelte';
   import { artworkFor, artSrc } from './art';
 
-  let { game, enabled = true, current = $bindable(null) }: { game: string; enabled?: boolean; current?: string | null } = $props();
+  // `alive`: the art slowly drifts and zooms. Off by default: every glass panel refracts
+  // the art, so any motion behind them makes the GPU redraw each panel every frame.
+  let { game, enabled = true, alive = false, current = $bindable(null) }: { game: string; enabled?: boolean; alive?: boolean; current?: string | null } = $props();
 
   let all = $state<Artwork[]>([]);
   let layers = $state<[string | null, string | null]>([null, null]);
+  // A different drift for each image, so consecutive pictures don't move alike.
+  let drifts = $state<[string, string]>(['', '']);
+  function randomDrift() {
+    const r = (n: number) => ((Math.random() * 2 - 1) * n).toFixed(2);
+    return `--dx0:${r(1.6)}%;--dy0:${r(1.2)}%;--dx1:${r(1.6)}%;--dy1:${r(1.2)}%;--drift:${(34 + Math.random() * 14).toFixed(1)}s`;
+  }
   let front = $state(0);
   let index = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -32,6 +40,7 @@
     img.onload = () => {
       const back = front === 0 ? 1 : 0;
       layers[back] = src;
+      drifts[back] = randomDrift();
       front = back;
       current = a.name;
     };
@@ -80,9 +89,9 @@
 </script>
 
 {#if art.length}
-  <div class="backdrop-art" aria-hidden="true">
+  <div class="backdrop-art" class:alive aria-hidden="true">
     {#each layers as src, i (i)}
-      {#if src}<img class:on={front === i} {src} alt="" draggable="false" />{/if}
+      {#if src}<img class:on={front === i} {src} style={alive ? drifts[i] : undefined} alt="" draggable="false" />{/if}
     {/each}
     <div class="shade"></div>
   </div>
@@ -111,6 +120,15 @@
   img.on {
     opacity: 1;
   }
+  /* Living background: a slow drift and breathe, back and forth. Slightly zoomed in so
+     the edges never show while it pans. */
+  .alive img {
+    animation: drift var(--drift, 40s) ease-in-out infinite alternate;
+  }
+  @keyframes drift {
+    from { transform: scale(1.06) translate(var(--dx0, 0%), var(--dy0, 0%)); }
+    to { transform: scale(1.11) translate(var(--dx1, 0%), var(--dy1, 0%)); }
+  }
   /* A light shade only: the art keeps its colour, and the panels' own smoked glass
      (app.css) carries the legibility. Slightly deeper behind the title (top-left)
      and under the action bar (bottom). */
@@ -123,5 +141,6 @@
   }
   @media (prefers-reduced-motion: reduce) {
     img { transition: opacity 0.4s ease; }
+    .alive img { animation: none; }
   }
 </style>
