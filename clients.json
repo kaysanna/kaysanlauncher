@@ -4,12 +4,12 @@
       "name": "Zenless Zone Zero",
       "versionFile": "version_info",
       "versionPrefix": "CNBetaWin",
-      "current": "3.5.0",
+      "current": "3.5.1",
       "full": {
-        "version": "3.5.0",
-        "url": "https://zzz.adri.moe/CNBetaWin3.5.0.zip",
-        "size": 80477188013,
-        "folder": "CNBetaWin3.5.0"
+        "version": "3.5.1",
+        "url": "https://zzz.adri.moe/CNBetaWin3.5.1.zip",
+        "size": 81144991324,
+        "folder": "CNBetaWin3.5.1"
       },
       "patches": [
         {
