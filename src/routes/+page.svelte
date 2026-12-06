@@ -24,6 +24,10 @@
   /** Companion apps' download pages (latest GitHub release), opened in the default browser. */
   const LIVEMETER_URL = 'https://github.com/kaysanna/livemeter/releases/latest';
   const AZURECTL_URL = 'https://github.com/kaysanna/azurectl/releases/latest';
+  const COMPANIONS = [
+    { name: 'LiveMeter', purpose: 'Live damage meter and combat reports for kaysanrooms', url: LIVEMETER_URL },
+    { name: 'AzureCTL', purpose: 'Admin controls for the Azurepro server: characters, gear, Anima, Kibo and World Difficulty', url: AZURECTL_URL },
+  ];
   function openDownload(url: string) {
     if (inTauri) openUrl(url).catch((e) => toast('error', String(e)));
     else window.open(url, '_blank', 'noopener');
@@ -575,6 +579,21 @@
                     {ov.setupBusy === `Installing ${p.id}` ? 'Installing…' : 'Install'}
                   </button>
                 {/if}
+              </div>
+            {/each}
+          </div>
+          <p class="lead companion-lead">Optional companion apps. Each is a single EXE that updates itself; both are also under Settings.</p>
+          <div class="prereq-list liquid-glass" use:glass={{ blurRadius: 9 }}>
+            {#each COMPANIONS as c (c.name)}
+              <div class="prereq">
+                <span class="check opt">
+                  <svg viewBox="0 0 24 24"><path d="M12 5v10M7.5 11l4.5 4.5 4.5-4.5M6 19h12" /></svg>
+                </span>
+                <div class="prereq-text">
+                  <div class="prereq-name">{c.name} <span class="chip-sm">optional</span></div>
+                  <div class="prereq-purpose">{c.purpose}</div>
+                </div>
+                <button class="btn ghost" onclick={() => openDownload(c.url)}>Download</button>
               </div>
             {/each}
           </div>
