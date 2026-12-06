@@ -4,9 +4,8 @@
   //  - breathing: a slow zoom of the area just below the face (chest), fading out
   //    with distance, so the picture seems to breathe;
   //  - sway: a gentle wave through hair and clothes around the face, but not on it;
-  //  - drift: a slow zoom toward the face and back, along a per-picture path;
-  //  - parallax: the picture shifts slightly against the mouse;
   //  - focus-in: a new picture fades in from a blur.
+  // The picture itself stays put: no zoom, pan or mouse parallax.
   // Only the texture lookup is bent, never the mesh edges, so no gaps can open.
   import { onMount } from 'svelte';
 
@@ -37,7 +36,7 @@
   out vec4 o;
   uniform sampler2D u_tex;
   uniform float u_time, u_alpha, u_blur, u_seed;
-  uniform vec2 u_focus, u_cover, u_offset, u_parallax;
+  uniform vec2 u_focus, u_cover, u_offset;
   void main() {
     vec2 p = v_p;
     float t = u_time;
@@ -55,11 +54,8 @@
     float ws = smoothstep(0.07, 0.2, r) * (1.0 - smoothstep(0.35, 0.75, r));
     p.x += ws * 0.0045 * sin(v_p.y * 9.0 + t * 1.15 + u_seed);
     p.y += ws * 0.002 * sin(v_p.x * 7.0 + t * 0.9 + u_seed * 1.7);
-    // drift: zoom toward the face and back (ping-pong, eased), with a little pan
-    float k = 0.5 - 0.5 * cos(t * 6.2831 / (64.0 + u_seed * 8.0));
-    float zoom = 1.05 + 0.08 * k;
-    vec2 pan = vec2(sin(u_seed * 3.1), cos(u_seed * 2.3)) * 0.01 * (k - 0.5);
-    p = face + (p - face) / zoom + pan + u_parallax;
+    // a fixed 2% zoom so the sway never pulls a screen edge into view
+    p = vec2(0.5) + (p - vec2(0.5)) / 1.02;
     // object-fit: cover
     vec2 uv = vec2(p.x * u_offset.x + (1.0 - u_offset.x) * 0.5, p.y * u_offset.y + (1.0 - u_offset.y) * 0.5);
     vec4 c = texture(u_tex, clamp(uv, 0.0, 1.0), u_blur);
@@ -103,7 +99,7 @@
     gl.enableVertexAttribArray(loc);
     gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
     const u = (n: string) => gl.getUniformLocation(prog, n);
-    const U = { time: u('u_time'), alpha: u('u_alpha'), blur: u('u_blur'), seed: u('u_seed'), focus: u('u_focus'), cover: u('u_cover'), offset: u('u_offset'), parallax: u('u_parallax') };
+    const U = { time: u('u_time'), alpha: u('u_alpha'), blur: u('u_blur'), seed: u('u_seed'), focus: u('u_focus'), cover: u('u_cover'), offset: u('u_offset') };
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
@@ -140,14 +136,6 @@
     let lastFront = -1;
     let lastSrc = '';
 
-    // Parallax target from the mouse, eased in the draw loop.
-    let mx = 0, my = 0, px = 0, py = 0;
-    const move = (e: PointerEvent) => {
-      mx = -((e.clientX / innerWidth) * 2 - 1) * 0.012;
-      my = -((e.clientY / innerHeight) * 2 - 1) * 0.008;
-    };
-    addEventListener('pointermove', move, { passive: true });
-
     const dpr = Math.min(devicePixelRatio || 1, 1.5);
     const resize = () => {
       canvas.width = Math.round(innerWidth * dpr);
@@ -171,8 +159,6 @@
         lastFront = front;
         lastSrc = cur?.src ?? '';
       }
-      px += (mx - px) * 0.06;
-      py += (my - py) * 0.06;
       const t = (now - start) / 1000;
       const fade = Math.min(1, (now - frontSince) / 1600);
       gl.clearColor(0, 0, 0, 0);
@@ -196,7 +182,6 @@
         gl.uniform2f(U.focus, (l.fx / 100 - (1 - ox) / 2) / ox, (l.fy / 100 - (1 - oy) / 2) / oy);
         gl.uniform2f(U.cover, 1, H / W);
         gl.uniform2f(U.offset, ox, oy);
-        gl.uniform2f(U.parallax, px, py);
         gl.drawArrays(gl.TRIANGLES, 0, verts.length / 2);
       }
     };
@@ -204,7 +189,6 @@
 
     return () => {
       cancelAnimationFrame(frame);
-      removeEventListener('pointermove', move);
       removeEventListener('resize', resize);
       for (const e of tex.values()) gl.deleteTexture(e.t);
       gl.getExtension('WEBGL_lose_context')?.loseContext();

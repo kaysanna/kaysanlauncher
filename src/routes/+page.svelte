@@ -498,7 +498,7 @@
   onkeydown={(e) => { if (e.key === "Escape") { saveMenu = false; clientMenu = false; whatsNewOpen = false; } }}
 />
 
-<div class="app liquid-glass-backdrop" class:living={artAlive && showArt} data-game={selected}>
+<div class="app liquid-glass-backdrop" data-game={selected}>
   {#key `${selected}:${artKey}:${game?.repo_status.installed ?? false}`}
     <Backdrop game={selected} enabled={showArt} alive={artAlive} bind:current={artName} />
   {/key}
@@ -696,7 +696,7 @@
               <label class="setting">
                 <div>
                   <div class="setting-name">Living background</div>
-                  <div class="setting-desc">The art drifts toward the character, follows your mouse, glows in its own colours, with floating lights and a shine across the glass. Uses more CPU and GPU while the launcher is open.</div>
+                  <div class="setting-desc">The character gently breathes and their hair and clothes sway, and new pictures come into focus. Uses more CPU and GPU while the launcher is open.</div>
                 </div>
                 <input type="checkbox" class="switch" checked={artAlive} onchange={(e) => { artAlive = e.currentTarget.checked; remember('art-alive', artAlive ? '1' : '0'); }} />
               </label>
