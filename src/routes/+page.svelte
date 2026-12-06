@@ -43,6 +43,18 @@
     const picked = await pickFolder({ multiple: false, title: `${g.title}: choose a DLL to load into the game`, filters: [{ name: 'DLL', extensions: ['dll'] }] });
     if (typeof picked === 'string') saveInject(g.id, [...g.inject, { path: picked, enabled: true }]);
   }
+  const isXxmi = (p: string) => /[\\/]zzmi[\\/]d3d11\.dll$/i.test(p);
+  /** Adds XXMI's ZZMI DLL: from its usual folder, or from the folder the player points at. */
+  async function addXxmi(g: GameStatus) {
+    let dll = g.xxmi;
+    if (!dll) {
+      const picked = await pickFolder({ directory: true, title: 'XXMI Launcher was not in its usual folder. Choose your XXMI Launcher folder' });
+      if (typeof picked !== 'string') return;
+      const base = picked.replace(/[\\/]+$/, '');
+      dll = /[\\/]zzmi$/i.test(base) ? `${base}\\d3d11.dll` : `${base}\\ZZMI\\d3d11.dll`;
+    }
+    saveInject(g.id, [...g.inject, { path: dll, enabled: true }]);
+  }
   function openDownload(url: string) {
     if (inTauri) openUrl(url).catch((e) => toast('error', String(e)));
     else window.open(url, '_blank', 'noopener');
@@ -744,7 +756,7 @@
             </div>
 
             {#each ov.games.filter((x) => x.id === injGame) as g (g.id)}
-              {@const hasXxmi = !!g.xxmi && g.inject.some((d) => d.path.toLowerCase() === g.xxmi?.toLowerCase())}
+              {@const hasXxmi = g.inject.some((d) => isXxmi(d.path))}
               <div class="panel liquid-glass span-2" use:glass={{ blurRadius: 9 }}>
                 <div class="gallery-head">
                   <h2 class="panel-title">Load DLLs into the game</h2>
@@ -759,8 +771,8 @@
                     For mod loaders such as XXMI. Each one is loaded into {g.title} as soon as it starts from Play. Changes apply the next time you press Play; the log shows what loaded.
                   </span>
                   <div class="row gap-sm">
-                    {#if g.xxmi && !hasXxmi}
-                      <button class="btn ghost sm" onclick={() => saveInject(g.id, [...g.inject, { path: g.xxmi!, enabled: true }])}>Add XXMI</button>
+                    {#if g.id === 'kaysanrooms' && !hasXxmi}
+                      <button class="btn ghost sm" onclick={() => addXxmi(g)}>Add XXMI</button>
                     {/if}
                     <button class="btn ghost sm" onclick={() => addDll(g)}>Add DLL…</button>
                   </div>
@@ -768,7 +780,7 @@
                 {#each g.inject as d, i (d.path)}
                   <label class="setting">
                     <div class="grow">
-                      <div class="setting-name">{d.path.toLowerCase() === g.xxmi?.toLowerCase() ? 'XXMI (ZZMI)' : fileName(d.path)}</div>
+                      <div class="setting-name">{isXxmi(d.path) ? 'XXMI (ZZMI)' : fileName(d.path)}</div>
                       <div class="setting-desc mono-path">{d.path}</div>
                     </div>
                     <div class="row gap-sm">
@@ -777,7 +789,7 @@
                     </div>
                   </label>
                 {:else}
-                  <div class="setting"><div class="setting-desc">No DLLs added for {g.title}.{#if g.id === 'kaysanrooms' && !g.xxmi} XXMI Launcher wasn't found in its usual folder, so add its ZZMI\d3d11.dll with Add DLL.{/if}</div></div>
+                  <div class="setting"><div class="setting-desc">No DLLs added for {g.title}.</div></div>
                 {/each}
               </div>
             {/each}
