@@ -102,8 +102,11 @@ pub const GAMES: &[GameDef] = &[
         // dispatch, SDK and asset mirror (TCP); game and control (UDP) - scripts\Start-Services.ps1
         ports: &[(12401, false), (20100, false), (18080, false), (20501, true), (15810, true)],
         tc_save: include_bytes!("../assets/tc/kaysanrooms-USD_666.bin"),
-        // 0.1.4–0.1.10 (before Cecilia).
-        tc_previous: &["c131d9e6e5bbbdba0a2d753d544cfe7a65fb9f9c65be8a600abb4d88b1f1fa29"],
+        // 0.1.4–0.1.10 (before Cecilia), then 0.1.11.
+        tc_previous: &[
+            "c131d9e6e5bbbdba0a2d753d544cfe7a65fb9f9c65be8a600abb4d88b1f1fa29",
+            "b531a66d2483b5a4b8f9c68554fdca72a383cbc21ab70359d9c1fd967f7a48a6",
+        ],
     },
 ];
 
