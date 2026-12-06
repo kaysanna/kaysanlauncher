@@ -25,7 +25,7 @@ export const mockOverview: Overview = {
         { hash: "a4", subject: "Translate the remaining Settings labels", date: new Date(Date.now()-26*3600e3).toISOString(), incoming: false },
       ],
       save: { exists: true, tc_active: false, tc_outdated: false, latest_backup: null }, needs_build: false, build_secs: null, last_checked: Date.now() - 4 * 60e3, running: false, busy: null,
-      client_path: 'D:\\Games\\AZUPRO_JP', client_ok: true, client_hint: 'The official JP game folder that contains GameAssembly.dll', client_marker: 'GameAssembly.dll', client_update: null,
+      client_path: 'D:\\Games\\AZUPRO_JP', client_ok: true, client_hint: 'The official JP game folder that contains GameAssembly.dll', client_marker: 'GameAssembly.dll', client_update: null, inject: [], xxmi: null,
     },
     {
       id: 'kaysanrooms', title: 'kaysanrooms', subtitle: 'CNBetaWin 3.5.1 client', repo: '',
@@ -38,7 +38,7 @@ export const mockOverview: Overview = {
       changes: [],
       save: { exists: true, tc_active: false, tc_outdated: false, latest_backup: null }, needs_build: false, build_secs: null, last_checked: Date.now() - 60e3, running: false, busy: null,
       client_path: 'D:\\Games\\CNBetaWin3.4.5', client_ok: true, client_hint: 'The CNBetaWin3.5.1 folder that contains ZenlessZoneZeroBeta.exe', client_marker: 'ZenlessZoneZeroBeta.exe',
-      client_update: { version: '3.5.0', required: '3.5.1', state: 'patch', steps: ['3.5.0 → 3.5.1'], patch_bytes: 2165927491, full_version: '3.5.1', full_bytes: 81144991324 },
+      client_update: { version: '3.5.0', required: '3.5.1', state: 'patch', steps: ['3.5.0 → 3.5.1'], patch_bytes: 2165927491, full_version: '3.5.1', full_bytes: 81144991324 }, inject: [], xxmi: 'C:\\Users\\you\\AppData\\Roaming\\XXMI Launcher\\ZZMI\\d3d11.dll',
     },
   ],
 };

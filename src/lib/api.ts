@@ -47,6 +47,13 @@ export interface GameStatus {
   client_hint: string;
   client_marker: string;
   client_update: ClientUpdate | null;
+  inject: InjectDll[];
+  xxmi: string | null;
+}
+
+export interface InjectDll {
+  path: string;
+  enabled: boolean;
 }
 
 export interface ClientUpdate {
@@ -123,6 +130,7 @@ const realApi = {
   setClient: (game: string, path: string) => invoke<void>('set_client', { game, path }),
   cancelTask: (key: string) => invoke<void>('cancel_task', { key }),
   saveSettings: (autoUpdate: boolean, autoSetAside: boolean) => invoke<void>('save_settings', { autoUpdate, autoSetAside }),
+  setInject: (game: string, dlls: InjectDll[]) => invoke<void>('set_inject', { game, dlls }),
   chooseInstallRoot: (path: string | null) => invoke<void>('choose_install_root', { path }),
   moveInstallRoot: (path: string) => invoke<void>('move_install_root', { path }),
   prereqs: () => invoke<Prereq[]>('get_prereqs'),
@@ -144,6 +152,10 @@ const previewApi: typeof realApi = {
   setClient: async () => {},
   cancelTask: async () => {},
   saveSettings: async () => {},
+  setInject: async (game: string, dlls: InjectDll[]) => {
+    const g = mockOverview.games.find((x) => x.id === game);
+    if (g) g.inject = structuredClone(dlls);
+  },
   chooseInstallRoot: async () => {},
   moveInstallRoot: async () => {},
   prereqs: async () => structuredClone(mockPrereqs),
