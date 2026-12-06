@@ -137,7 +137,11 @@ fn client_ok(g: &GameDef, path: Option<&str>) -> bool {
 
 fn build_current(st: &AppState, g: &GameDef, dir: &Path, branch: &str, path_env: &str) -> bool {
     let head = git::full_head(dir, path_env);
-    let built = st.config.lock().unwrap().games.get(g.id).and_then(|c| c.built.get(branch).cloned());
+    let cfg = st.config.lock().unwrap();
+    let Some(c) = cfg.games.get(g.id) else { return false };
+    // Settings from before 0.1.15 may list several branches; only a lone entry is trustworthy.
+    let built = (c.built.len() == 1).then(|| c.built.get(branch).cloned()).flatten();
+    drop(cfg);
     head.is_some() && head == built && dir.join(g.build_marker).exists()
 }
 
@@ -419,7 +423,13 @@ fn step_build(ctx: &Ctx, g: &GameDef) -> Result<(), String> {
     }
     ctx.st.config.lock().unwrap().game(g.id).build_secs = Some(started.elapsed().as_secs().max(1));
     if let Some(head) = git::full_head(&dir, &ctx.path_env) {
-        ctx.st.config.lock().unwrap().game(g.id).built.insert(branch, head);
+        // Every branch builds into the same folders, so only the latest build is current:
+        // switching branches always rebuilds (main's build replaces Audio's, and so on).
+        let mut cfg = ctx.st.config.lock().unwrap();
+        let built = &mut cfg.game(g.id).built;
+        built.clear();
+        built.insert(branch, head);
+        drop(cfg);
         ctx.st.save()?;
     }
     Ok(())
