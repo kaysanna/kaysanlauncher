@@ -49,9 +49,58 @@ pub fn check_dll(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// 3DMigoto (XXMI) reads `[Loader] target` from the d3dx.ini next to its DLL and refuses to
+/// load into any other process. XXMI Launcher rewrites that line for the game it starts
+/// (the official `ZenlessZoneZero.exe`), so for the private-server client it has to point at
+/// `image` while the DLL loads. Returns the file's original text to put back afterwards, or
+/// None when there is no such file or it already targets `image`.
+pub fn retarget_3dmigoto(dll: &Path, image: &str) -> Option<(PathBuf, String)> {
+    let ini = dll.parent()?.join("d3dx.ini");
+    let text = std::fs::read_to_string(&ini).ok()?;
+    let mut in_loader = false;
+    let mut changed = false;
+    let mut out = String::with_capacity(text.len() + 16);
+    for line in text.split_inclusive('\n') {
+        let t = line.trim();
+        if t.starts_with('[') {
+            in_loader = t.eq_ignore_ascii_case("[loader]");
+        } else if in_loader && !changed {
+            if let Some((key, value)) = t.split_once('=') {
+                if key.trim().eq_ignore_ascii_case("target") {
+                    changed = true;
+                    let value = value.trim().replace('/', "\\").to_lowercase();
+                    let want = image.to_lowercase();
+                    if value == want || value.ends_with(&format!("\\{want}")) {
+                        return None;
+                    }
+                    let eol = if line.ends_with("\r\n") { "\r\n" } else if line.ends_with('\n') { "\n" } else { "" };
+                    out.push_str(&format!("target = {image}{eol}"));
+                    continue;
+                }
+            }
+        }
+        out.push_str(line);
+    }
+    if !changed {
+        return None;
+    }
+    std::fs::write(&ini, out).ok()?;
+    Some((ini, text))
+}
+
 /// Waits up to `timeout` for the game (`image` inside `folder`) to start, then loads each
 /// DLL into it. Returns one line per DLL for the log. `stop` ends the wait early.
 pub fn inject_when_started(image: &str, folder: &str, dlls: &[PathBuf], timeout: Duration, stop: &dyn Fn() -> bool) -> Vec<String> {
+    // Point any 3DMigoto config at this game for the load, and put it back afterwards.
+    let restore: Vec<(PathBuf, String)> = dlls.iter().filter_map(|d| retarget_3dmigoto(d, image)).collect();
+    let lines = inject_inner(image, folder, dlls, timeout, stop);
+    for (ini, text) in restore {
+        let _ = std::fs::write(ini, text);
+    }
+    lines
+}
+
+fn inject_inner(image: &str, folder: &str, dlls: &[PathBuf], timeout: Duration, stop: &dyn Fn() -> bool) -> Vec<String> {
     let start = Instant::now();
     let pid = loop {
         if let Some(pid) = crate::procs::game_pid(image, folder) {
@@ -208,6 +257,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(lines.len(), 1);
         assert!(lines[0].starts_with("Loaded "), "{lines:?}");
+    }
+
+    #[test]
+    fn retargets_3dmigoto_only_while_loading() {
+        let dir = std::env::temp_dir().join(format!("kl-3dm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ini = dir.join("d3dx.ini");
+        let original = "[Loader]\r\n; Target process to load into:\r\ntarget = ZenlessZoneZero.exe\r\nmodule = d3d11.dll\r\n\r\n[System]\r\ntarget = keep.exe\r\n";
+        std::fs::write(&ini, original).unwrap();
+        let dll = dir.join("d3d11.dll");
+        let (path, saved) = retarget_3dmigoto(&dll, "ZenlessZoneZeroBeta.exe").expect("rewritten");
+        assert_eq!(saved, original);
+        let now = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(now, original.replace("target = ZenlessZoneZero.exe", "target = ZenlessZoneZeroBeta.exe"));
+        // Already pointing at the game: left alone.
+        assert!(retarget_3dmigoto(&dll, "zenlesszonezerobeta.exe").is_none());
+        // The whole wait puts the original back, even when the game never starts.
+        std::fs::write(&ini, original).unwrap();
+        inject_when_started("klnosuchgame.exe", r"C:\nowhere", &[dll.clone()], Duration::from_millis(30), &|| false);
+        assert_eq!(std::fs::read_to_string(&ini).unwrap(), original);
+        // No d3dx.ini: nothing to do.
+        assert!(retarget_3dmigoto(&std::env::temp_dir().join("nope").join("d3d11.dll"), "x.exe").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
