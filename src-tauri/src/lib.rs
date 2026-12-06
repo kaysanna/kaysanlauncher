@@ -3,6 +3,7 @@ mod config;
 mod conpty;
 mod games;
 mod git;
+mod inject;
 mod prereqs;
 mod procs;
 mod selfupdate;
@@ -114,6 +115,10 @@ struct GameStatus {
     client_marker: &'static str,
     /// Game client version vs what the server needs; None for games without an index entry.
     client_update: Option<clients::ClientUpdate>,
+    /// Extra DLLs loaded into the game when it starts.
+    inject: Vec<inject::InjectDll>,
+    /// XXMI's ZZMI DLL when XXMI Launcher is installed (kaysanrooms only).
+    xxmi: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -172,6 +177,8 @@ fn status_of(st: &AppState, g: &'static GameDef, path_env: &str) -> GameStatus {
         client_path,
         client_hint: fill(g.client_hint),
         client_marker: g.client_marker,
+        inject: st.config.lock().unwrap().games.get(g.id).map(|c| c.inject.clone()).unwrap_or_default(),
+        xxmi: if g.id == "kaysanrooms" { inject::xxmi_zzmi() } else { None },
     }
 }
 
@@ -463,11 +470,22 @@ fn step_play(ctx: &Ctx, g: &'static GameDef, switch_revision: bool) -> Result<Ou
     ctx.phase("launch", "Clearing the server ports");
     step_clear_ports(ctx, g)?;
     ctx.phase("launch", "Starting the servers and the game");
-    let mut args = vec!["-ClientPath".to_string(), client];
+    let mut args = vec!["-ClientPath".to_string(), client.clone()];
     if g.play_has_switch_revision && (switch_revision || ctx.st.config.lock().unwrap().auto_set_aside) {
         args.push("-SwitchRevision".into());
     }
-    let out = ctx.script(&dir, g.play_script, &args)?;
+    let injector = start_injector(ctx, g, &client);
+    let out = ctx.script(&dir, g.play_script, &args);
+    let out = match out {
+        Ok(o) if o.code == 0 => o,
+        other => {
+            // The game won't start, so stop waiting for it.
+            if let Some(stop) = &injector {
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            other?
+        }
+    };
     if out.code != 0 {
         let joined = out.tail.join("\n");
         if g.play_has_switch_revision && (joined.contains("Set them aside") || joined.contains("-SwitchRevision")) {
@@ -483,6 +501,39 @@ fn step_play(ctx: &Ctx, g: &'static GameDef, switch_revision: bool) -> Result<Ou
     }
     watch_game_then_stop(ctx, g);
     Ok(Outcome::Done(format!("{} is running. The servers stop when you close the game.", g.title)))
+}
+
+/// Starts a thread that loads the player's extra DLLs into the game once it starts.
+/// Returns its stop flag, or None when no DLLs are enabled.
+fn start_injector(ctx: &Ctx, g: &'static GameDef, client: &str) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+    let dlls: Vec<PathBuf> = ctx.st.config.lock().unwrap().games.get(g.id)
+        .map(|c| c.inject.iter().filter(|d| d.enabled).map(|d| PathBuf::from(&d.path)).collect())
+        .unwrap_or_default();
+    if dlls.is_empty() {
+        return None;
+    }
+    let (present, missing): (Vec<PathBuf>, Vec<PathBuf>) = dlls.into_iter().partition(|d| d.is_file());
+    for d in &missing {
+        ctx.log(&format!("DLL injection: {} no longer exists, so it was skipped.", d.display()));
+    }
+    if present.is_empty() {
+        return None;
+    }
+    ctx.log(&format!("DLL injection: waiting for the game to load {} DLL{}.", present.len(), if present.len() == 1 { "" } else { "s" }));
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = stop.clone();
+    let app = ctx.app.clone();
+    let key = ctx.key.clone();
+    let client = client.to_string();
+    std::thread::spawn(move || {
+        let lines = inject::inject_when_started(g.process_name, &client, &present, std::time::Duration::from_secs(180), &|| {
+            flag.load(std::sync::atomic::Ordering::Relaxed)
+        });
+        for line in lines {
+            let _ = app.emit("log", LogEvent { key: key.clone(), line });
+        }
+    });
+    Some(stop)
 }
 
 /// Safety net: each repo's play script starts its own watcher to stop the servers when
@@ -1002,6 +1053,26 @@ fn set_client(st: State<'_, Shared>, game: String, path: String) -> Result<(), S
     st.save()
 }
 
+/// Saves the list of DLLs to load into a game. Newly added ones are checked first.
+#[tauri::command]
+fn set_inject(st: State<'_, Shared>, game: String, dlls: Vec<inject::InjectDll>) -> Result<(), String> {
+    let g = games::find(&game)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut clean = Vec::new();
+    for d in dlls {
+        let path = d.path.trim().trim_matches('"').to_string();
+        if !seen.insert(path.to_lowercase()) {
+            continue;
+        }
+        if d.enabled {
+            inject::check_dll(Path::new(&path))?;
+        }
+        clean.push(inject::InjectDll { path, enabled: d.enabled });
+    }
+    st.config.lock().unwrap().game(g.id).inject = clean;
+    st.save()
+}
+
 #[tauri::command]
 fn save_settings(st: State<'_, Shared>, auto_update: bool, auto_set_aside: bool) -> Result<(), String> {
     {
@@ -1250,6 +1321,7 @@ pub fn run() {
             start,
             set_client,
             save_settings,
+            set_inject,
             get_prereqs,
             install_prereq,
             validate_client,

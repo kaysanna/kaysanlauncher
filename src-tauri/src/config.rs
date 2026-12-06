@@ -17,7 +17,9 @@ pub struct GameCfg {
     pub built: HashMap<String, String>,
     /// Seconds the last successful build took (paces the progress bar).
     #[serde(default)]
-    pub build_secs: Option<u64>,
+    pub build_secs: Option<u64>,    /// Extra DLLs loaded into the game when it starts (XXMI and the like).
+    #[serde(default)]
+    pub inject: Vec<crate::inject::InjectDll>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]

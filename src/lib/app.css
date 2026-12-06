@@ -437,3 +437,4 @@ button.info-chip:hover { border-color: color-mix(in srgb, var(--accent) 60%, tra
 .setup-page .prereq-list, .setup-page .mini-log { width: 100%; text-align: left; }
 .setup-page .setup-actions { justify-content: center; }
 .setup-page > .companion-lead { margin-top: 8px; color: var(--glass-page-fg); font-weight: 600; }
+.setting-desc.mono-path { word-break: break-all; user-select: text; }

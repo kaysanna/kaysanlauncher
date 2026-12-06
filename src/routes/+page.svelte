@@ -12,7 +12,7 @@
   import type { Artwork } from '$lib/api';
   import azIcon from '$lib/icons/az.png';
   import ksIcon from '$lib/icons/ks.png';
-  import { api, type Overview, type GameStatus, type Prereq, type Action, type UpdateStatus, type StartOpts } from '$lib/api';
+  import { api, type Overview, type GameStatus, type Prereq, type Action, type UpdateStatus, type StartOpts, type InjectDll } from '$lib/api';
   import { inTauri } from '$lib/mock';
 
   type View = 'game' | 'setup' | 'settings';
@@ -28,6 +28,21 @@
     { name: 'LiveMeter', purpose: 'Live damage meter and combat reports for kaysanrooms', url: LIVEMETER_URL },
     { name: 'AzureCTL', purpose: 'Admin controls for the Azurepro server: characters, gear, Anima, Kibo and World Difficulty', url: AZURECTL_URL },
   ];
+  // Extra DLLs (XXMI and the like) loaded into the game when it starts.
+  let injGame = $state(load('game', 'azurepro'));
+  const fileName = (p: string) => p.split(/[\\/]/).pop() ?? p;
+  async function saveInject(game: string, dlls: InjectDll[]) {
+    try {
+      await api.setInject(game, dlls);
+      await refresh();
+    } catch (e) {
+      toast('error', String(e));
+    }
+  }
+  async function addDll(g: GameStatus) {
+    const picked = await pickFolder({ multiple: false, title: `${g.title}: choose a DLL to load into the game`, filters: [{ name: 'DLL', extensions: ['dll'] }] });
+    if (typeof picked === 'string') saveInject(g.id, [...g.inject, { path: picked, enabled: true }]);
+  }
   function openDownload(url: string) {
     if (inTauri) openUrl(url).catch((e) => toast('error', String(e)));
     else window.open(url, '_blank', 'noopener');
@@ -727,6 +742,45 @@
                 </div>
               </div>
             </div>
+
+            {#each ov.games.filter((x) => x.id === injGame) as g (g.id)}
+              {@const hasXxmi = !!g.xxmi && g.inject.some((d) => d.path.toLowerCase() === g.xxmi?.toLowerCase())}
+              <div class="panel liquid-glass span-2" use:glass={{ blurRadius: 9 }}>
+                <div class="gallery-head">
+                  <h2 class="panel-title">Load DLLs into the game</h2>
+                  <div class="segmented" role="tablist" aria-label="Game">
+                    {#each ov.games as x (x.id)}
+                      <button role="tab" aria-selected={injGame === x.id} class:on={injGame === x.id} onclick={() => (injGame = x.id)}>{x.title}</button>
+                    {/each}
+                  </div>
+                </div>
+                <div class="gallery-bar">
+                  <span class="setting-desc">
+                    For mod loaders such as XXMI. Each one is loaded into {g.title} as soon as it starts from Play. Changes apply the next time you press Play; the log shows what loaded.
+                  </span>
+                  <div class="row gap-sm">
+                    {#if g.xxmi && !hasXxmi}
+                      <button class="btn ghost sm" onclick={() => saveInject(g.id, [...g.inject, { path: g.xxmi!, enabled: true }])}>Add XXMI</button>
+                    {/if}
+                    <button class="btn ghost sm" onclick={() => addDll(g)}>Add DLL…</button>
+                  </div>
+                </div>
+                {#each g.inject as d, i (d.path)}
+                  <label class="setting">
+                    <div class="grow">
+                      <div class="setting-name">{d.path.toLowerCase() === g.xxmi?.toLowerCase() ? 'XXMI (ZZMI)' : fileName(d.path)}</div>
+                      <div class="setting-desc mono-path">{d.path}</div>
+                    </div>
+                    <div class="row gap-sm">
+                      <button class="btn ghost sm" onclick={(e) => { e.preventDefault(); saveInject(g.id, g.inject.filter((_, j) => j !== i)); }}>Remove</button>
+                      <input type="checkbox" class="switch" checked={d.enabled} onchange={(e) => saveInject(g.id, g.inject.map((x, j) => (j === i ? { ...x, enabled: e.currentTarget.checked } : x)))} />
+                    </div>
+                  </label>
+                {:else}
+                  <div class="setting"><div class="setting-desc">No DLLs added for {g.title}.{#if g.id === 'kaysanrooms' && !g.xxmi} XXMI Launcher wasn't found in its usual folder, so add its ZZMI\d3d11.dll with Add DLL.{/if}</div></div>
+                {/each}
+              </div>
+            {/each}
 
             <div class="panel liquid-glass span-2" use:glass={{ blurRadius: 9 }}>
               <div class="gallery-head">

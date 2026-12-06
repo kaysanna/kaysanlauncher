@@ -248,7 +248,13 @@ if ($freed) {{ Start-Sleep -Milliseconds 700 }}"#,
 pub fn game_running(image: &str, folder: Option<&str>) -> bool {
     let Some(folder) = folder.filter(|f| !f.trim().is_empty()) else { return false };
     let root = normalized(Path::new(folder));
-    image_paths(image).iter().any(|exe| inside(&normalized(exe), &root))
+    image_paths(image).iter().any(|(_, exe)| inside(&normalized(exe), &root))
+}
+
+/// Process id of `image` running from inside `folder`, if there is one.
+pub fn game_pid(image: &str, folder: &str) -> Option<u32> {
+    let root = normalized(Path::new(folder));
+    image_paths(image).into_iter().find(|(_, exe)| inside(&normalized(exe), &root)).map(|(pid, _)| pid)
 }
 
 /// Lower-cased absolute path with `\` separators, no `\\?\` prefix and no trailing `\`.
@@ -265,9 +271,9 @@ fn inside(path: &str, root: &str) -> bool {
     path.len() > root.len() && path.starts_with(root) && path.as_bytes()[root.len()] == b'\\'
 }
 
-/// Full executable paths of running processes named `image` (case-insensitive).
-/// A process whose path can't be read is skipped.
-fn image_paths(image: &str) -> Vec<std::path::PathBuf> {
+/// Process ids and full executable paths of running processes named `image`
+/// (case-insensitive). A process whose path can't be read is skipped.
+fn image_paths(image: &str) -> Vec<(u32, std::path::PathBuf)> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -295,7 +301,7 @@ fn image_paths(image: &str) -> Vec<std::path::PathBuf> {
                     let mut buf = vec![0u16; 32768];
                     let mut size = buf.len() as u32;
                     if QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut size) != 0 {
-                        found.push(std::path::PathBuf::from(String::from_utf16_lossy(&buf[..size as usize])));
+                        found.push((entry.th32ProcessID, std::path::PathBuf::from(String::from_utf16_lossy(&buf[..size as usize]))));
                     }
                     CloseHandle(h);
                 }
