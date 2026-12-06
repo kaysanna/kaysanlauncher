@@ -20,9 +20,9 @@ The launcher updates itself and the servers automatically. Your saves stay in ea
 ## Companion apps
 
 - **[AzureCTL](https://github.com/kaysanna/azurectl/releases/latest)** — admin controls for the Azurepro server: characters, gear, Anima, Kibo and World Difficulty.
-- **[LiveMeter](https://github.com/kaysanna/livemeter/releases/latest)** — live damage meter and combat reports for kaysanrooms. Also linked in the launcher under **Settings → Companion apps**.
+- **[LiveMeter](https://github.com/kaysanna/livemeter/releases/latest)** — live damage meter and combat reports for kaysanrooms.
 
-Both are single EXEs that update themselves.
+Both are single EXEs that update themselves, and both are linked in the launcher under **Settings → Companion apps**.
 
 ## Development
 
