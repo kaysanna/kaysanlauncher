@@ -148,6 +148,9 @@ fn status_of(st: &AppState, g: &'static GameDef, path_env: &str) -> GameStatus {
     let needs_build = repo_status.installed && !build_current(st, g, &dir, &branch, path_env);
     let installed = repo_status.installed;
     let client_path = st.config.lock().unwrap().games.get(g.id).and_then(|c| c.client_path.clone());
+    // Read before the struct below: it locks the config itself (build_secs), and a
+    // second lock in the same expression would deadlock.
+    let inject = st.config.lock().unwrap().games.get(g.id).map(|c| c.inject.clone()).unwrap_or_default();
     let gi = st.game_index(g);
     // "{version}" in the labels is the client version the server needs, from the index.
     let fill = |s: &str| s.replace("{version}", gi.as_ref().map(|i| i.current.as_str()).unwrap_or(""));
@@ -177,7 +180,7 @@ fn status_of(st: &AppState, g: &'static GameDef, path_env: &str) -> GameStatus {
         client_path,
         client_hint: fill(g.client_hint),
         client_marker: g.client_marker,
-        inject: st.config.lock().unwrap().games.get(g.id).map(|c| c.inject.clone()).unwrap_or_default(),
+        inject,
         xxmi: if g.id == "kaysanrooms" { inject::xxmi_zzmi() } else { None },
     }
 }
