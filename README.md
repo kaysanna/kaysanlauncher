@@ -52,7 +52,7 @@ Releases are built on your PC, the same way as AzureCTL:
 2. Commit and push to `main`.
 3. Run `powershell -ExecutionPolicy Bypass -File scripts\publish-release.ps1`.
 
-The script builds the EXE, uploads it as the only asset of a new release, checks that GitHub's SHA-256 digest matches the file, publishes it and removes older releases (Git tags stay).
+The script builds the EXE, uploads it as the only asset of a new release, checks that GitHub's SHA-256 digest matches the file, and publishes it. Older releases stay up.
 
 ## How self-update works
 
