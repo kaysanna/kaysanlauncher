@@ -66,7 +66,19 @@ impl AppState {
             }
         }
         let zig = prereqs::managed_zig_dir(&self.tools);
-        let p = procs::fresh_path(&[zig.as_path()]);
+        let p = procs::fresh_path(&[]);
+        // Whatever Python is installed, wherever it is, becomes the `python` the scripts run.
+        let known = self.config.lock().unwrap().python.clone();
+        let python = prereqs::python_exe(known.as_deref(), &p);
+        if python.is_some() && python != known {
+            self.config.lock().unwrap().python = python.clone();
+            let _ = self.save();
+        }
+        let p = match python.as_deref().and_then(Path::parent) {
+            Some(dir) => procs::first_on_path(dir, &p),
+            None => p,
+        };
+        let p = procs::first_on_path(&zig, &p);
         *cache = Some((std::time::Instant::now(), p.clone()));
         p
     }

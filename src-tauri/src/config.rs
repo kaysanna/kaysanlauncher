@@ -35,13 +35,16 @@ pub struct Config {
     /// The player confirmed where server files go (first-startup step).
     #[serde(default)]
     pub root_chosen: bool,
+    /// The working `python.exe` found last time, tried first next time.
+    #[serde(default)]
+    pub python: Option<PathBuf>,
     #[serde(default)]
     pub games: HashMap<String, GameCfg>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { install_root: None, auto_update: true, auto_set_aside: false, root_chosen: false, games: HashMap::new() }
+        Config { install_root: None, auto_update: true, auto_set_aside: false, root_chosen: false, python: None, games: HashMap::new() }
     }
 }
 

@@ -170,6 +170,13 @@ pub fn fresh_path(extra_first: &[&Path]) -> String {
     parts.join(";")
 }
 
+/// `path_env` with `dir` in front.
+pub fn first_on_path(dir: &Path, path_env: &str) -> String {
+    let dir = dir.display().to_string();
+    let rest = path_env.split(';').filter(|p| !p.eq_ignore_ascii_case(&dir));
+    std::iter::once(dir.as_str()).chain(rest).collect::<Vec<_>>().join(";")
+}
+
 /// Names of running processes whose executable lives under `dir` (e.g. a server
 /// started from a checkout).
 pub fn running_under(dir: &Path, path_env: &str) -> Vec<String> {
