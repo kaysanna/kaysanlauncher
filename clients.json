@@ -52,6 +52,12 @@
           "to": "3.5.1",
           "url": "https://zzz.adri.moe/zzz-3.5.0-3.5.1.ziff",
           "size": 2165927491
+        },
+        {
+          "from": "3.5.1",
+          "to": "3.5.2",
+          "url": "https://zzz.adri.moe/zzz-3.5.1-3.5.2.ziff",
+          "size": 1594506133
         }
       ]
     }
