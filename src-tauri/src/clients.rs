@@ -786,7 +786,7 @@ mod tests {
         for p in &idx.games["kaysanrooms"].patches {
             match first_working(p.urls(), p.size, p.approx) {
                 Ok((url, size)) => println!("{} → {}: up ({url}, {size} bytes)", p.from, p.to),
-                Err(why) => println!("{} → {}: {}", p.from, p.to, link_down_message(&format!("the {} → {} update", p.from, p.to), &why, ", or use Install new client to download the full 3.5.1 client")),
+                Err(why) => println!("{} → {}: {}", p.from, p.to, link_down_message(&format!("the {} → {} update", p.from, p.to), &why, ", or use Install new client to download the full 3.5.2 client")),
             }
         }
     }
@@ -796,7 +796,7 @@ mod tests {
         let idx = bundled_index();
         let gi = &idx.games["kaysanrooms"];
         let steps = chain(gi, "3.4.1", &gi.current).expect("3.4.1 reaches the current client");
-        assert_eq!(steps.iter().map(|p| p.to.as_str()).collect::<Vec<_>>(), ["3.4.2", "3.4.3", "3.4.4", "3.4.5", "3.5.0", "3.5.1"]);
+        assert_eq!(steps.iter().map(|p| p.to.as_str()).collect::<Vec<_>>(), ["3.4.2", "3.4.3", "3.4.4", "3.4.5", "3.5.0", "3.5.1", "3.5.2"]);
         assert_eq!(steps[0].urls().count(), 2, "3.4.1 → 3.4.2 has a mirror");
         assert!(gi.patches.iter().all(|p| p.url.starts_with("https://") && p.size > 0));
     }
@@ -804,13 +804,13 @@ mod tests {
     #[test]
     fn index_parses_and_chains() {
         let g = gi();
-        assert_eq!(g.current, "3.5.1");
+        assert_eq!(g.current, "3.5.2");
         let c = chain(&g, "3.5.0", "3.5.1").unwrap();
         assert_eq!(c.len(), 1);
-        assert_eq!(chain(&g, "3.4.5", "3.5.1").unwrap().len(), 2);
-        assert!(chain(&g, "3.4.0", "3.5.1").is_none());
-        assert_eq!(chain(&g, "3.5.1", "3.5.1").unwrap().len(), 0);
-        assert_eq!(chain(&g, "3.5.1", "3.5.2").unwrap().len(), 1, "3.5.2 update is listed ahead of the server moving to it");
+        assert_eq!(chain(&g, "3.4.5", "3.5.2").unwrap().len(), 3);
+        assert!(chain(&g, "3.4.0", "3.5.2").is_none());
+        assert_eq!(chain(&g, "3.5.2", "3.5.2").unwrap().len(), 0);
+        assert_eq!(chain(&g, "3.5.1", "3.5.2").unwrap().len(), 1);
     }
 
     #[test]
@@ -822,7 +822,8 @@ mod tests {
             std::fs::write(dir.join("version_info"), v).unwrap();
             assess(&g, Some(&dir)).state
         };
-        assert_eq!(check("CNBetaWin3.5.1"), "current");
+        assert_eq!(check("CNBetaWin3.5.2"), "current");
+        assert_eq!(check("CNBetaWin3.5.1"), "patch");
         assert_eq!(check("CNBetaWin3.5.0"), "patch");
         assert_eq!(check("CNBetaWin3.4.5\r\n"), "patch");
         assert_eq!(check("CNBetaWin3.3.0"), "full");
