@@ -368,33 +368,66 @@ fn step_fetch(ctx: &Ctx, g: &GameDef) -> Result<git::RepoStatus, String> {
     Ok(git::status(&dir, &branch, &ctx.path_env))
 }
 
-/// Fast-forward to GitLab. Returns how many commits were pulled.
+/// What an update does with a fetched checkout.
+#[derive(Debug, PartialEq)]
+enum PullPlan {
+    UpToDate,
+    FastForward,
+    /// GitLab's branch was rewritten (force-pushed or purged). The launcher owns this
+    /// checkout and never commits to it, so its "extra" commits are just the old history.
+    Reset,
+    Blocked(&'static str),
+}
+
+fn plan_pull(s: &git::RepoStatus) -> PullPlan {
+    if s.dirty {
+        return if s.behind == 0 && s.ahead == 0 {
+            PullPlan::UpToDate
+        } else {
+            PullPlan::Blocked("Files in the server folder were changed locally, so the update was skipped. Use Repair to match GitLab.")
+        };
+    }
+    match (s.ahead, s.behind) {
+        (0, 0) => PullPlan::UpToDate,
+        (0, _) => PullPlan::FastForward,
+        _ => PullPlan::Reset,
+    }
+}
+
+/// Bring the checkout to GitLab's branch. Returns how many commits were pulled.
 fn step_pull(ctx: &Ctx, g: &GameDef, strict: bool) -> Result<u32, String> {
     let s = step_fetch(ctx, g)?;
     let dir = ctx.st.checkout(g);
     let branch = ctx.st.branch(g);
-    if s.behind == 0 {
-        ctx.log("Already up to date.");
-        return Ok(0);
-    }
-    let blocked = if s.dirty {
-        Some("Files in the server folder were changed locally, so the update was skipped. Use Repair to match GitLab.")
-    } else if s.ahead > 0 {
-        Some("This copy has commits GitLab doesn't (the branch was rewritten), so the update was skipped. Use Repair to match GitLab.")
-    } else {
-        None
-    };
-    if let Some(msg) = blocked {
-        if strict {
-            return Err(msg.into());
+    match plan_pull(&s) {
+        PullPlan::UpToDate => {
+            ctx.log("Already up to date.");
+            Ok(0)
         }
-        ctx.log(&format!("⚠ {msg}"));
-        return Ok(0);
+        PullPlan::Blocked(msg) => {
+            if strict {
+                return Err(msg.into());
+            }
+            ctx.log(&format!("⚠ {msg}"));
+            Ok(0)
+        }
+        PullPlan::FastForward => {
+            ensure_closed(ctx, g)?;
+            ctx.phase("update", &format!("Installing {} update{}", s.behind, if s.behind == 1 { "" } else { "s" }));
+            ctx.git(Some(&dir), &["merge", "--ff-only", &format!("origin/{branch}")])?;
+            Ok(s.behind)
+        }
+        PullPlan::Reset => {
+            ensure_closed(ctx, g)?;
+            ctx.phase("update", "GitLab's history was rewritten; switching to it");
+            if let Some(old) = git::full_head(&dir, &ctx.path_env) {
+                ctx.log(&format!("Previous commit {} (still in this folder's git reflog).", old.trim()));
+            }
+            // Saves, logs and build output are git-ignored, so a hard reset leaves them alone.
+            ctx.git(Some(&dir), &["reset", "--hard", &format!("origin/{branch}")])?;
+            Ok(s.behind.max(1))
+        }
     }
-    ensure_closed(ctx, g)?;
-    ctx.phase("update", &format!("Installing {} update{}", s.behind, if s.behind == 1 { "" } else { "s" }));
-    ctx.git(Some(&dir), &["merge", "--ff-only", &format!("origin/{branch}")])?;
-    Ok(s.behind)
 }
 
 fn step_stop(ctx: &Ctx, g: &GameDef) -> Result<(), String> {
@@ -633,7 +666,7 @@ fn run_action(ctx: &Ctx, g: &'static GameDef, action: &str, opts: &StartOpts) ->
         "check" => {
             ctx.st.refresh_index();
             let s = step_fetch(ctx, g)?;
-            Ok(Outcome::Done(if s.behind == 0 { "Up to date.".into() } else { format!("{} update(s) available.", s.behind) }))
+            Ok(Outcome::Done(match (s.ahead, s.behind) { (0, 0) => "Up to date.".into(), (0, n) => format!("{n} update(s) available."), _ => "GitLab's history was rewritten; Update will switch to it.".into() }))
         }
         "update" => {
             let n = step_pull(ctx, g, true)?;
@@ -1367,4 +1400,65 @@ pub fn run() {
                 UPDATER.on_exit();
             }
         });
+}
+
+#[cfg(test)]
+mod pull_tests {
+    use super::{plan_pull, PullPlan};
+    use crate::git::{self, RepoStatus};
+    use std::path::Path;
+    use std::process::Command;
+
+    fn st(ahead: u32, behind: u32, dirty: bool) -> RepoStatus {
+        RepoStatus { installed: true, ahead, behind, dirty, ..Default::default() }
+    }
+
+    #[test]
+    fn plans() {
+        assert_eq!(plan_pull(&st(0, 0, false)), PullPlan::UpToDate);
+        assert_eq!(plan_pull(&st(0, 3, false)), PullPlan::FastForward);
+        assert_eq!(plan_pull(&st(96, 99, false)), PullPlan::Reset);
+        assert_eq!(plan_pull(&st(2, 0, false)), PullPlan::Reset);
+        assert_eq!(plan_pull(&st(0, 0, true)), PullPlan::UpToDate);
+        assert!(matches!(plan_pull(&st(0, 3, true)), PullPlan::Blocked(_)));
+        assert!(matches!(plan_pull(&st(96, 99, true)), PullPlan::Blocked(_)));
+    }
+
+    fn sh(dir: &Path, args: &[&str]) {
+        let ok = Command::new("git").arg("-C").arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args(args).output().unwrap();
+        assert!(ok.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&ok.stderr));
+    }
+
+    /// A purge on GitLab rewrites every commit; a clean clone must plan a reset and end up identical.
+    #[test]
+    fn rewritten_remote_is_reset() {
+        let root = std::env::temp_dir().join(format!("kl-rewrite-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (origin, clone) = (root.join("origin"), root.join("clone"));
+        std::fs::create_dir_all(&origin).unwrap();
+        sh(&origin, &["init", "-q", "-b", "main"]);
+        std::fs::write(origin.join("secret.txt"), "leak").unwrap();
+        std::fs::write(origin.join("a.txt"), "1").unwrap();
+        sh(&origin, &["add", "-A"]);
+        sh(&origin, &["commit", "-q", "-m", "one"]);
+        sh(&root, &["clone", "-q", origin.to_str().unwrap(), clone.to_str().unwrap()]);
+        std::fs::write(clone.join("save.json"), "untracked save").unwrap();
+        // Rewrite origin: drop secret.txt from history, then add a new commit.
+        sh(&origin, &["rm", "-q", "secret.txt"]);
+        sh(&origin, &["commit", "-q", "--amend", "-m", "one"]);
+        std::fs::write(origin.join("a.txt"), "2").unwrap();
+        sh(&origin, &["commit", "-q", "-am", "two"]);
+        sh(&clone, &["fetch", "-q", "origin"]);
+        let s = git::status(&clone, "main", &std::env::var("PATH").unwrap_or_default());
+        assert_eq!((s.ahead, s.behind, s.dirty), (1, 2, false));
+        assert_eq!(plan_pull(&s), PullPlan::Reset);
+        sh(&clone, &["reset", "-q", "--hard", "origin/main"]);
+        let s = git::status(&clone, "main", &std::env::var("PATH").unwrap_or_default());
+        assert_eq!((s.ahead, s.behind, s.dirty), (0, 0, false));
+        assert!(!clone.join("secret.txt").exists());
+        assert_eq!(std::fs::read_to_string(clone.join("save.json")).unwrap(), "untracked save");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
