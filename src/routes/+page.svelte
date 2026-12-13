@@ -220,7 +220,7 @@
     if (!r.installed) return { label: 'Install', act: () => run(g, 'install') };
     if (!g.client_ok) return { label: 'Choose game folder', act: () => chooseClient(g) };
     const autoUpdate = ov?.settings.auto_update ?? true;
-    if (autoUpdate && r.behind > 0 && !r.dirty && r.ahead === 0) return { label: 'Update & Play', act: () => run(g, 'launch') };
+    if (autoUpdate && (r.behind > 0 || r.ahead > 0) && !r.dirty) return { label: 'Update & Play', act: () => run(g, 'launch') };
     if (g.needs_build) return { label: 'Build & Play', act: () => run(g, 'launch') };
     return { label: 'Play', act: () => run(g, 'launch') };
   }
@@ -229,7 +229,8 @@
     const r = g.repo_status;
     if (!r.installed) return { text: 'Not installed', tone: 'muted' };
     if (g.running) return { text: 'Game running', tone: 'ok' };
-    if (r.dirty || r.ahead > 0) return { text: 'Needs repair', tone: 'warn' };
+    if (r.dirty) return { text: 'Needs repair', tone: 'warn' };
+    if (r.ahead > 0) return { text: 'Update available', tone: 'info' };
     if (r.behind > 0) return { text: `${r.behind} update${r.behind === 1 ? '' : 's'} available`, tone: 'info' };
     if (g.needs_build) return { text: 'Needs build', tone: 'info' };
     return { text: 'Up to date', tone: 'ok' };
@@ -1010,7 +1011,7 @@
               {/if}
             {:else if g.running}
               <div class="activity-line">Playing. The servers stop when you close the game.</div>
-            {:else if g.repo_status.dirty || g.repo_status.ahead > 0}
+            {:else if g.repo_status.dirty}
               <div class="activity-line warn-text">Server files don't match GitLab, so updates are paused.</div>
               <button class="link" onclick={() => askRepair(g)}>Repair</button>
             {:else if clientOutdated(g)}
