@@ -601,7 +601,7 @@
                 </span>
                 <div class="prereq-text">
                   <div class="prereq-name">{p.name} {#if !p.required}<span class="chip-sm">optional</span>{/if}</div>
-                  <div class="prereq-purpose">{p.problem ?? p.purpose}{#if p.ok && p.found} · {p.found}{/if}</div>
+                  <div class="prereq-purpose">{p.problem ?? p.purpose}{p.ok && p.found ? ` · ${p.found}` : ''}</div>
                 </div>
                 {#if !p.ok}
                   <button class="btn" disabled={!!ov.setupBusy} onclick={() => api.installPrereq(p.id).catch((e) => toast('error', String(e)))}>
