@@ -47,7 +47,7 @@ export const mockPrereqs: Prereq[] = [
   { id: 'git', name: 'Git', purpose: 'Downloads and updates the servers', required: true, ok: true, found: 'git version 2.53.0', problem: null },
   { id: 'zig', name: 'Zig 0.16.0', purpose: 'Compiles the servers and client patches', required: true, ok: true, found: '0.16.0', problem: null },
   { id: 'python', name: 'Python 3.9+', purpose: 'Generates client resources and runs the asset mirror', required: true, ok: true, found: 'Python 3.14.3', problem: null },
-  { id: 'node', name: 'Node.js 22+', purpose: 'Combat log exports (optional)', required: false, ok: false, found: null, problem: null },
+  { id: 'node', name: 'Node.js 22+', purpose: 'Exports combat logs', required: true, ok: true, found: 'v24.22.1', problem: null },
 ];
 
 // ── Tutorial scenes: ?scene=<name> in the browser preview shows one first-run step ──

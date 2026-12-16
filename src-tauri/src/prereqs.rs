@@ -108,10 +108,10 @@ pub fn check(tools: &Path, path_env: &str) -> Vec<Prereq> {
     list.push(Prereq {
         id: "node",
         name: "Node.js 22+",
-        purpose: "Combat log exports (optional)",
-        required: false,
+        purpose: "Exports combat logs",
+        required: true,
         ok: node_ok == Some(true),
-        problem: if node_ok == Some(false) { Some("Node.js 22 or newer is needed".into()) } else { None },
+        problem: if node_ok == Some(false) { Some("Node.js 22 or newer is required".into()) } else { None },
         found: node,
     });
     list
