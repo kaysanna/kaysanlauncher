@@ -166,9 +166,13 @@ fn status_of(st: &AppState, g: &'static GameDef, path_env: &str) -> GameStatus {
     let needs_build = repo_status.installed && !build_current(st, g, &dir, &branch, path_env);
     let installed = repo_status.installed;
     let client_path = st.config.lock().unwrap().games.get(g.id).and_then(|c| c.client_path.clone());
-    // Read before the struct below: it locks the config itself (build_secs), and a
-    // second lock in the same expression would deadlock.
+    // Every lock is taken here, one statement each. Inside the struct below a lock would
+    // stay held until the whole struct is built, so a second one would wait forever.
     let inject = st.config.lock().unwrap().games.get(g.id).map(|c| c.inject.clone()).unwrap_or_default();
+    let build_secs = st.config.lock().unwrap().games.get(g.id).and_then(|c| c.build_secs);
+    let last_checked = st.checked.lock().unwrap().get(g.id).copied();
+    let busy = st.busy.lock().unwrap().get(g.id).cloned();
+    let preloading = st.busy.lock().unwrap().contains_key(&preload_key(g));
     let gi = st.game_index(g);
     // "{version}" in the labels is the client version the server needs, from the index.
     let fill = |s: &str| s.replace("{version}", gi.as_ref().map(|i| i.current.as_str()).unwrap_or(""));
@@ -184,14 +188,14 @@ fn status_of(st: &AppState, g: &'static GameDef, path_env: &str) -> GameStatus {
         branch,
         repo_status,
         needs_build,
-        build_secs: st.config.lock().unwrap().games.get(g.id).and_then(|c| c.build_secs),
-        last_checked: st.checked.lock().unwrap().get(g.id).copied(),
+        build_secs,
+        last_checked,
         // Only the copy in the chosen game folder counts: the official game (same exe
         // name, other folder) can stay open. And only once this server is installed;
         // before that it would wrongly show "Playing".
         running: installed && procs::game_running(g.process_name, client_path.as_deref()),
-        busy: st.busy.lock().unwrap().get(g.id).cloned(),
-        preloading: st.busy.lock().unwrap().contains_key(&preload_key(g)),
+        busy,
+        preloading,
         client_ok: client_ok(g, client_path.as_deref()),
         client_update: gi.as_ref().map(|gi| {
             clients::assess(gi, client_path.as_deref().filter(|c| client_ok(g, Some(c))).map(Path::new))
@@ -1529,5 +1533,37 @@ mod pull_tests {
         assert!(!clone.join("secret.txt").exists());
         assert_eq!(std::fs::read_to_string(clone.join("save.json")).unwrap(), "untracked save");
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    /// The window shows "Loading…" until every game's status is read, so reading it must
+    /// never wait on itself (a lock taken twice in one expression does).
+    #[test]
+    fn status_never_deadlocks() {
+        let base = std::env::temp_dir().join(format!("status-test-{}", std::process::id()));
+        let st = AppState {
+            config: Mutex::new(Config::default()),
+            config_path: base.join("config.json"),
+            default_root: base.join("servers"),
+            tools: base.join("tools"),
+            busy: Mutex::new(HashMap::new()),
+            checked: Mutex::new(HashMap::new()),
+            path_cache: Mutex::new(None),
+            index: Mutex::new(clients::bundled_index()),
+            cancel: Mutex::new(Default::default()),
+        };
+        let g = games::find("kaysanrooms").unwrap();
+        st.busy.lock().unwrap().insert(preload_key(g), "client_preload".into());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let all: Vec<_> = games::GAMES.iter().map(|g| status_of(&st, g, "")).collect();
+            let _ = tx.send(all.iter().map(|s| (s.id, s.busy.is_some(), s.preloading)).collect::<Vec<_>>());
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("reading the status hung");
+        assert_eq!(got, [("azurepro", false, false), ("kaysanrooms", false, true)]);
     }
 }
