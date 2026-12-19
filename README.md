@@ -64,7 +64,7 @@ Once per launch the app asks GitHub's latest-release API for a newer version. If
 
 The launcher reads the client version from the game folder (`version_info` for kaysanrooms) and compares it with `current`. If a chain of patches leads there, **Update game** downloads each `.ziff` (resumable), clears read-only flags in the game folder, applies it with Zift and checks the new version. The full client can be downloaded and extracted from the Game client menu instead.
 
-To add a version: add a patch entry (`from`, `to`, `url`, `size` in bytes, optional `sha256`), set `current`, and update `full` if there's a new full client.
+To add a version: add a patch entry (`from`, `to`, `url`, `size` in bytes, optional `sha256`), set `current`, and update `full` if there's a new full client. A full client packed as `.tar.zst` goes under `fullZst` instead, with the same fields (remove `full`): launchers before 0.1.20 can only extract zips, and they ignore that key.
 
 ## License
 
