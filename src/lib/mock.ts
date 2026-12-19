@@ -28,7 +28,7 @@ export const mockOverview: Overview = {
       client_path: 'D:\\Games\\AZUPRO_JP', client_ok: true, client_hint: 'The official JP game folder that contains GameAssembly.dll', client_marker: 'GameAssembly.dll', client_update: null, preloading: false, inject: [], xxmi: null,
     },
     {
-      id: 'kaysanrooms', title: 'kaysanrooms', subtitle: 'CNBetaWin 3.5.2 client', repo: '',
+      id: 'kaysanrooms', title: 'kaysanrooms', subtitle: 'CNBetaWin 3.5.3 client', repo: '',
       branches: [
         { name: 'main', label: 'Main', note: 'Voice-pack downloads off' },
         { name: 'kaysanroomswithparse', label: 'Audio', note: 'Voice packs and combat parser' },
@@ -37,8 +37,8 @@ export const mockOverview: Overview = {
       repo_status: { installed: true, branch: 'kaysanroomswithparse', head: 'a0a9e19', head_subject: 'Restore assist counters in 3.4.5 contribution scores', head_date: new Date(Date.now() - 2 * 86400e3).toISOString(), behind: 0, ahead: 0, dirty: false },
       changes: [],
       save: { exists: true, tc_active: false, tc_outdated: false, latest_backup: null }, needs_build: false, build_secs: null, last_checked: Date.now() - 60e3, running: false, busy: null,
-      client_path: 'D:\\Games\\CNBetaWin3.4.5', client_ok: true, client_hint: 'The CNBetaWin3.5.2 folder that contains ZenlessZoneZeroBeta.exe', client_marker: 'ZenlessZoneZeroBeta.exe',
-      client_update: { version: '3.5.1', required: '3.5.2', state: 'patch', steps: ['3.5.1 → 3.5.2'], patch_bytes: 1594506133, full_version: '3.5.2', full_bytes: 80468852678, downloaded: false, preload: null }, preloading: false, inject: [], xxmi: 'C:\\Users\\you\\AppData\\Roaming\\XXMI Launcher\\ZZMI\\d3d11.dll',
+      client_path: 'D:\\Games\\CNBetaWin3.4.5', client_ok: true, client_hint: 'The CNBetaWin3.5.3 folder that contains ZenlessZoneZeroBeta.exe', client_marker: 'ZenlessZoneZeroBeta.exe',
+      client_update: { version: '3.5.2', required: '3.5.3', state: 'patch', steps: ['3.5.2 → 3.5.3'], patch_bytes: 1448593457, full_version: '3.5.3', full_bytes: 80531414106, downloaded: false, preload: null }, preloading: false, inject: [], xxmi: 'C:\\Users\\you\\AppData\\Roaming\\XXMI Launcher\\ZZMI\\d3d11.dll',
     },
   ],
 };
