@@ -5,6 +5,7 @@
       "versionFile": "version_info",
       "versionPrefix": "CNBetaWin",
       "current": "3.5.2",
+      "preload": "3.5.3",
       "full": {
         "version": "3.5.2",
         "url": "https://zzz.adri.moe/CNBetaWin3.5.2.zip",

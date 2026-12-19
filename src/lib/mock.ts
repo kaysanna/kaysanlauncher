@@ -25,7 +25,7 @@ export const mockOverview: Overview = {
         { hash: "a4", subject: "Translate the remaining Settings labels", date: new Date(Date.now()-26*3600e3).toISOString(), incoming: false },
       ],
       save: { exists: true, tc_active: false, tc_outdated: false, latest_backup: null }, needs_build: false, build_secs: null, last_checked: Date.now() - 4 * 60e3, running: false, busy: null,
-      client_path: 'D:\\Games\\AZUPRO_JP', client_ok: true, client_hint: 'The official JP game folder that contains GameAssembly.dll', client_marker: 'GameAssembly.dll', client_update: null, inject: [], xxmi: null,
+      client_path: 'D:\\Games\\AZUPRO_JP', client_ok: true, client_hint: 'The official JP game folder that contains GameAssembly.dll', client_marker: 'GameAssembly.dll', client_update: null, preloading: false, inject: [], xxmi: null,
     },
     {
       id: 'kaysanrooms', title: 'kaysanrooms', subtitle: 'CNBetaWin 3.5.2 client', repo: '',
@@ -38,7 +38,7 @@ export const mockOverview: Overview = {
       changes: [],
       save: { exists: true, tc_active: false, tc_outdated: false, latest_backup: null }, needs_build: false, build_secs: null, last_checked: Date.now() - 60e3, running: false, busy: null,
       client_path: 'D:\\Games\\CNBetaWin3.4.5', client_ok: true, client_hint: 'The CNBetaWin3.5.2 folder that contains ZenlessZoneZeroBeta.exe', client_marker: 'ZenlessZoneZeroBeta.exe',
-      client_update: { version: '3.5.1', required: '3.5.2', state: 'patch', steps: ['3.5.1 → 3.5.2'], patch_bytes: 1594506133, full_version: '3.5.2', full_bytes: 80468852678 }, inject: [], xxmi: 'C:\\Users\\you\\AppData\\Roaming\\XXMI Launcher\\ZZMI\\d3d11.dll',
+      client_update: { version: '3.5.1', required: '3.5.2', state: 'patch', steps: ['3.5.1 → 3.5.2'], patch_bytes: 1594506133, full_version: '3.5.2', full_bytes: 80468852678, downloaded: false, preload: null }, preloading: false, inject: [], xxmi: 'C:\\Users\\you\\AppData\\Roaming\\XXMI Launcher\\ZZMI\\d3d11.dll',
     },
   ],
 };
@@ -53,7 +53,7 @@ export const mockPrereqs: Prereq[] = [
 // ── Tutorial scenes: ?scene=<name> in the browser preview shows one first-run step ──
 const scene = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('scene') : null;
 const zzz = mockOverview.games[1];
-const zzzReady = { version: '3.5.0', required: '3.5.0', state: 'current' as const, steps: [], patch_bytes: 0, full_version: '3.5.0', full_bytes: 0 };
+const zzzReady = { version: '3.5.0', required: '3.5.0', state: 'current' as const, steps: [], patch_bytes: 0, full_version: '3.5.0', full_bytes: 0, downloaded: false, preload: null };
 const zzzChanges = [
   { hash: 'k1', subject: 'Update the 3.5.0 hotfix to revision 20911196', date: new Date(Date.now() - 50 * 60e3).toISOString(), incoming: true },
   { hash: 'k2', subject: 'Restore 3.5.0 keybindings at login', date: new Date(Date.now() - 5 * 3600e3).toISOString(), incoming: true },
@@ -78,7 +78,7 @@ switch (scene) {
     break;
   case 'get-game':
     // no game folder yet; the launcher knows the server needs 3.5.0 and offers the full client
-    Object.assign(zzz, { client_path: null, client_ok: false, client_update: { version: null, required: '3.5.0', state: 'unknown', steps: [], patch_bytes: 0, full_version: '3.5.0', full_bytes: 80477188013 } });
+    Object.assign(zzz, { client_path: null, client_ok: false, client_update: { version: null, required: '3.5.0', state: 'unknown', steps: [], patch_bytes: 0, full_version: '3.5.0', full_bytes: 80477188013, downloaded: false, preload: null } });
     break;
   case 'client-update':
     break; // the default data: client 3.4.5, server needs 3.5.0
@@ -92,6 +92,23 @@ switch (scene) {
   case 'playing':
     Object.assign(zzz, { client_path: 'D:\\Games\\CNBetaWin3.5.0', client_update: zzzReady, running: true });
     break;
+  // The next client version can be downloaded before the server moves to it.
+  case 'preload':
+  case 'preloading':
+  case 'preloaded':
+  case 'preload-update': {
+    const bytes = 1448593457;
+    const moved = scene === 'preload-update';
+    Object.assign(zzz, {
+      client_path: 'D:\\Games\\CNBetaWin3.5.2', preloading: scene === 'preloading', running: scene === 'preloading',
+      client_update: {
+        version: '3.5.2', required: moved ? '3.5.3' : '3.5.2', state: moved ? 'patch' : 'current', steps: moved ? ['3.5.2 → 3.5.3'] : [],
+        patch_bytes: moved ? bytes : 0, full_version: '3.5.2', full_bytes: 80468852678, downloaded: moved,
+        preload: moved ? null : { version: '3.5.3', bytes, ready: scene === 'preloaded' },
+      },
+    });
+    break;
+  }
   // Azurepro (official JP client, no client download in the launcher)
   case 'az-install':
     Object.assign(mockOverview.games[0], { repo_status: { ...notInstalled, branch: 'main' }, client_path: null, client_ok: false, changes: [] });
@@ -114,6 +131,12 @@ export function mockTaskEvents(fn: (e: any) => void) {
       key: 'azurepro', action: 'launch', state: 'confirm_set_aside', phase: null, progress: null, detail: null,
       message: 'This game folder has resources downloaded by the official launcher. They need to be set aside (renamed, nothing is deleted) before the private server can use this folder.',
     }), 1500);
+  }
+  if (scene === 'preloading') {
+    setTimeout(() => fn({
+      key: 'kaysanrooms:preload', action: 'client_preload', state: 'running', phase: 'client-download', progress: 42,
+      message: 'Downloading the 3.5.2 → 3.5.3 update', detail: '0.57 / 1.35 GiB · 38.2 MB/s',
+    }), 500);
   }
   return () => {};
 }

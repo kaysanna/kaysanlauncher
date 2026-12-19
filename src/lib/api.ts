@@ -47,6 +47,7 @@ export interface GameStatus {
   client_hint: string;
   client_marker: string;
   client_update: ClientUpdate | null;
+  preloading: boolean;
   inject: InjectDll[];
   xxmi: string | null;
 }
@@ -64,6 +65,8 @@ export interface ClientUpdate {
   patch_bytes: number;
   full_version: string | null;
   full_bytes: number | null;
+  downloaded: boolean;
+  preload: { version: string; bytes: number; ready: boolean } | null;
 }
 
 export interface Settings {
@@ -120,7 +123,7 @@ export interface Artwork {
   name: string;
 }
 
-export type Action = 'tc_apply' | 'tc_restore' | 'install' | 'check' | 'update' | 'build' | 'stop' | 'repair' | 'switch' | 'launch' | 'client_update' | 'client_full';
+export type Action = 'tc_apply' | 'tc_restore' | 'install' | 'check' | 'update' | 'build' | 'stop' | 'repair' | 'switch' | 'launch' | 'client_update' | 'client_full' | 'client_preload';
 export type StartOpts = { switch_revision?: boolean; branch?: string; dest?: string };
 
 const realApi = {
