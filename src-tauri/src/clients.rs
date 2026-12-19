@@ -38,6 +38,11 @@ pub struct GameIndex {
     /// The client version the server needs.
     pub current: String,
     pub full: Option<FullClient>,
+    /// A full client packed as `.tar.zst`; used instead of `full` when present. It has its own
+    /// key because launchers before 0.1.20 can only extract zips: they ignore this one instead
+    /// of downloading the whole archive and then failing to open it.
+    #[serde(default)]
+    pub full_zst: Option<FullClient>,
     #[serde(default)]
     pub patches: Vec<Patch>,
 }
@@ -157,8 +162,18 @@ pub fn link_down_message(what: &str, reasons: &str, fallback: &str) -> String {
     )
 }
 
+fn parse_index(json: &str) -> serde_json::Result<Index> {
+    let mut index: Index = serde_json::from_str(json)?;
+    for g in index.games.values_mut() {
+        if g.full_zst.is_some() {
+            g.full = g.full_zst.take();
+        }
+    }
+    Ok(index)
+}
+
 pub fn bundled_index() -> Index {
-    serde_json::from_str(BUNDLED_INDEX).expect("clients.json is valid")
+    parse_index(BUNDLED_INDEX).expect("clients.json is valid")
 }
 
 pub fn fetch_index() -> Result<Index, String> {
@@ -170,7 +185,7 @@ pub fn fetch_index() -> Result<Index, String> {
         .map_err(|e| format!("Couldn't read the client index: {e}"))?
         .into_string()
         .map_err(|e| e.to_string())?;
-    serde_json::from_str(&body).map_err(|e| format!("The client index is malformed: {e}"))
+    parse_index(&body).map_err(|e| format!("The client index is malformed: {e}"))
 }
 
 // ─────────────────────────── versions ───────────────────────────
@@ -663,8 +678,119 @@ pub fn apply_marker(ziff: &Path) -> PathBuf {
 
 // ─────────────────────────── full client ───────────────────────────
 
-/// Extract the full-client zip into `dest`. Returns the game folder.
-pub fn extract(zip_path: &Path, dest: &Path, folder: &str, t: &mut Transfer) -> Result<PathBuf, String> {
+/// Extract the full-client archive (`.zip` or `.tar.zst`) into `dest`. Returns the game folder.
+pub fn extract(archive: &Path, dest: &Path, folder: &str, t: &mut Transfer) -> Result<PathBuf, String> {
+    let name = archive.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if name.ends_with(".tar.zst") || name.ends_with(".tzst") {
+        extract_tar_zst(archive, dest, folder, t)
+    } else {
+        extract_zip(archive, dest, folder, t)
+    }
+}
+
+/// Counts the compressed bytes read: a `.tar.zst` doesn't say how big it is unpacked, so
+/// progress follows the archive itself.
+struct Counted<R> {
+    inner: R,
+    read: std::rc::Rc<std::cell::Cell<u64>>,
+}
+
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.read.set(self.read.get() + n as u64);
+        Ok(n)
+    }
+}
+
+/// The path inside the archive without `./`, or None if it could leave the game folder.
+fn tar_path(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            // ':' would be a drive or an alternate data stream on Windows.
+            Component::Normal(n) if !n.to_string_lossy().contains(':') => out.push(n),
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+fn extract_tar_zst(archive: &Path, dest: &Path, folder: &str, t: &mut Transfer) -> Result<PathBuf, String> {
+    let file = std::fs::File::open(archive).map_err(|e| e.to_string())?;
+    let total = file.metadata().map_err(|e| e.to_string())?.len();
+    if let Some(free) = free_bytes(dest) {
+        // Game files barely compress, so the archive's size is close to the unpacked size.
+        if free < total + (1 << 30) {
+            return Err(format!("Not enough space to extract: needs about {}, {} free.", gib(total), gib(free)));
+        }
+    }
+    let read = std::rc::Rc::new(std::cell::Cell::new(0u64));
+    let counted = Counted { inner: file, read: read.clone() };
+    let mut zstd = zstd::stream::read::Decoder::new(counted).map_err(|e| format!("The archive can't be read: {e}"))?;
+    // Accept archives made with `zstd --long`, which need a bigger window than the default.
+    zstd.window_log_max(31).map_err(|e| e.to_string())?;
+    let mut tar = tar::Archive::new(zstd);
+    let mut tops = std::collections::HashSet::new();
+    let mut files_at_top = false;
+    // A stream can't be looked through first, so everything goes into dest/<folder>, except
+    // when the archive already wraps the game in a folder of that name.
+    let mut root: Option<PathBuf> = None;
+    let mut last = Instant::now();
+    let mut buf = vec![0u8; 1 << 20];
+    for entry in tar.entries().map_err(|e| format!("The archive can't be read: {e}"))? {
+        if (t.cancelled)() {
+            return Err("Cancelled. Starting again re-extracts from the downloaded archive.".into());
+        }
+        let mut e = entry.map_err(|e| format!("The archive is damaged: {e}"))?;
+        let rel = e.path().ok().and_then(|p| tar_path(&p)).ok_or("The archive contains an unsafe path.")?;
+        let Some(first) = rel.components().next().map(|c| c.as_os_str().to_os_string()) else { continue };
+        let kind = e.header().entry_type();
+        if !kind.is_dir() && !kind.is_file() {
+            return Err(format!("The archive contains something other than files and folders ({}).", rel.display()));
+        }
+        let root = root.get_or_insert_with(|| {
+            if first.to_string_lossy().eq_ignore_ascii_case(folder) { dest.to_path_buf() } else { dest.join(folder) }
+        });
+        files_at_top |= kind.is_file() && rel.components().count() == 1;
+        tops.insert(first);
+        let out = root.join(&rel);
+        if kind.is_dir() {
+            std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+            continue;
+        }
+        if let Some(p) = out.parent() {
+            std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+        }
+        let mut w = std::fs::File::create(&out).map_err(|e| format!("Can't write {}: {e}", out.display()))?;
+        loop {
+            if (t.cancelled)() {
+                return Err("Cancelled. Starting again re-extracts from the downloaded archive.".into());
+            }
+            let n = e.read(&mut buf).map_err(|err| format!("The archive is damaged ({}): {err}", rel.display()))?;
+            if n == 0 {
+                break;
+            }
+            w.write_all(&buf[..n]).map_err(|e| format!("Writing {} failed: {e}", out.display()))?;
+            if last.elapsed() >= Duration::from_millis(250) {
+                (t.progress)(read.get().min(total), total.max(1), 0.0);
+                last = Instant::now();
+            }
+        }
+    }
+    // Read to the very end, so a cut-off archive or a bad checksum is noticed.
+    std::io::copy(&mut tar.into_inner(), &mut std::io::sink()).map_err(|e| format!("The archive is damaged: {e}"))?;
+    let root = root.ok_or("The archive is empty.")?;
+    (t.progress)(total, total.max(1), 0.0);
+    Ok(match (files_at_top, tops.len()) {
+        (false, 1) => root.join(tops.into_iter().next().unwrap()),
+        _ => root,
+    })
+}
+
+fn extract_zip(zip_path: &Path, dest: &Path, folder: &str, t: &mut Transfer) -> Result<PathBuf, String> {
     let f = std::fs::File::open(zip_path).map_err(|e| e.to_string())?;
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(f)).map_err(|e| format!("The archive can't be read: {e}"))?;
     // A single top folder (CNBetaWin3.5.0/...) becomes the game folder as is;
@@ -967,6 +1093,85 @@ mod tests {
         assert!(game.join("ZenlessZoneZeroBeta.exe").is_file());
         assert_eq!(std::fs::read(game.join("ZenlessZoneZeroBeta_Data").join("a.dat")).unwrap().len(), 100_000);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn tar_zst(path: &Path, files: &[(&str, &[u8])]) {
+        let mut b = tar::Builder::new(Vec::new());
+        for (name, data) in files {
+            let mut h = tar::Header::new_gnu();
+            // Written straight into the header: the builder itself refuses unsafe paths.
+            h.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+            h.set_size(data.len() as u64);
+            h.set_mode(0o644);
+            h.set_entry_type(if name.ends_with('/') { tar::EntryType::Directory } else { tar::EntryType::Regular });
+            h.set_cksum();
+            b.append(&h, *data).unwrap();
+        }
+        std::fs::write(path, zstd::encode_all(&b.into_inner().unwrap()[..], 3).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn extracts_tar_zst() {
+        let dir = std::env::temp_dir().join(format!("tzst-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Data zstd can't shrink, so cutting the archive short really loses some of it.
+        let mut x = 1u32;
+        let big: Vec<u8> = (0..3_000_000).map(|_| { x ^= x << 13; x ^= x >> 17; x ^= x << 5; x as u8 }).collect();
+        let a = dir.join("c.tar.zst");
+        let run = |name: &str| {
+            let out = dir.join(name);
+            std::fs::create_dir_all(&out).unwrap();
+            let mut seen = (0, 0);
+            let r = extract(&a, &out, "CNBetaWin3.5.3", &mut Transfer { cancelled: &|| false, progress: &mut |d, t, _| seen = (d, t), log: &|_| {} });
+            (r, out, seen)
+        };
+
+        // The real 3.5.3 layout: no top folder, every path starting with "./".
+        tar_zst(&a, &[("./", b""), ("./version_info", b"CNBetaWin3.5.3"), ("./ZenlessZoneZeroBeta_Data/", b""), ("./ZenlessZoneZeroBeta_Data/a.blk", &big)]);
+        let (game, out, seen) = run("flat");
+        let game = game.unwrap();
+        assert_eq!(game, out.join("CNBetaWin3.5.3"));
+        assert_eq!(std::fs::read(game.join("version_info")).unwrap(), b"CNBetaWin3.5.3");
+        assert_eq!(std::fs::read(game.join("ZenlessZoneZeroBeta_Data").join("a.blk")).unwrap(), big);
+        assert!(seen.0 == seen.1 && seen.1 > 0);
+
+        // Cut short: an error, never a "finished" game.
+        let whole = std::fs::read(&a).unwrap();
+        std::fs::write(&a, &whole[..whole.len() / 2]).unwrap();
+        assert!(run("cut").0.unwrap_err().contains("damaged"));
+
+        // Wrapped in the expected folder, or in some other one.
+        tar_zst(&a, &[("CNBetaWin3.5.3/version_info", b"x")]);
+        let (game, out, _) = run("wrapped");
+        assert_eq!(game.unwrap(), out.join("CNBetaWin3.5.3"));
+        tar_zst(&a, &[("Client/version_info", b"x")]);
+        let (game, out, _) = run("other");
+        assert_eq!(game.unwrap(), out.join("CNBetaWin3.5.3").join("Client"));
+
+        for bad in ["../evil.txt", "a/../../evil.txt", "C:/evil.txt", "/evil.txt"] {
+            tar_zst(&a, &[(bad, b"x")]);
+            assert!(run("bad").0.unwrap_err().contains("unsafe path"), "{bad}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn full_zst_replaces_the_zip() {
+        let full = |url: &str| format!(r#"{{"version":"3.5.3","url":"{url}","size":1,"folder":"f"}}"#);
+        let json = format!(r#"{{"games":{{"g":{{"versionFile":"v","current":"3.5.3","full":{},"fullZst":{}}}}}}}"#, full("https://a/c.zip"), full("https://a/c.tar.zst"));
+        let idx = parse_index(&json).unwrap();
+        assert_eq!(idx.games["g"].full.as_ref().unwrap().url, "https://a/c.tar.zst");
+    }
+
+    /// Unpacks a real client archive: set TZST to a `.tar.zst` and TZST_OUT to an empty folder.
+    #[test]
+    #[ignore]
+    fn extracts_a_real_tar_zst() {
+        let (a, out) = (std::env::var("TZST").unwrap(), std::env::var("TZST_OUT").unwrap());
+        let start = Instant::now();
+        let r = extract(Path::new(&a), Path::new(&out), "CNBetaWin3.5.3", &mut Transfer { cancelled: &|| false, progress: &mut |_, _, _| {}, log: &|_| {} });
+        println!("{r:?} in {:.1}s", start.elapsed().as_secs_f64());
     }
 
     /// The bundled Zift applies a delta to a folder with a read-only file once the
