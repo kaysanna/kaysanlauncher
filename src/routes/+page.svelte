@@ -135,7 +135,7 @@
   async function restartForUpdate() {
     try { await api.updateRestart(); } catch (e) { toast('error', String(e)); }
   }
-  let anyBusy = $derived(!!ov && (ov.games.some((g) => g.busy || g.running) || !!ov.setupBusy));
+  let anyBusy = $derived(!!ov && (ov.games.some((g) => g.busy || g.running || g.preloading) || !!ov.setupBusy));
   let silent = new Set<string>(); // background update checks that shouldn't toast
   let toastId = 0;
 
@@ -283,10 +283,16 @@
     if (!cu) return;
     confirm = {
       title: `Update the game client to ${cu.required}?`,
-      body: `Downloads the ${cu.steps.join(', ')} update (${gib(cu.patch_bytes)}) and applies it to ${g.client_path}. The game and servers are closed first and read-only game files are made writable. The update file is deleted once it's applied, and a stopped download resumes where it left off.`,
+      body: `${cu.downloaded ? `The ${cu.steps.join(', ')} update is already downloaded. This applies it to` : `Downloads the ${cu.steps.join(', ')} update (${gib(cu.patch_bytes)}) and applies it to`} ${g.client_path}. The game and servers are closed first and read-only game files are made writable. The update file is deleted once it's applied, and a stopped download resumes where it left off.`,
       okLabel: 'Update game',
       run: () => run(g, 'client_update'),
     };
+  }
+
+  const preloadKey = (g: GameStatus) => `${g.id}:preload`;
+  function preloadClient(g: GameStatus) {
+    clientMenu = false;
+    run(g, 'client_preload');
   }
 
   async function askFullClient(g: GameStatus) {
@@ -416,7 +422,7 @@
 
   onMount(() => {
     const unsub: (() => void)[] = [];
-    api.onLog((e) => pushLog(e.key, e.line)).then((u) => unsub.push(u));
+    api.onLog((e) => pushLog(e.key.replace(/:preload$/, ''), e.line)).then((u) => unsub.push(u));
     api
       .onTask((e) => {
         if (e.key === 'move') moving = e.state === 'running';
@@ -929,7 +935,7 @@
                     <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M12 8v5M12 16v.01" /></svg>
                   {/if}
                   {#if !g.client_ok}Get the game
-                  {:else if cu.version}Client {cu.version}
+                  {:else if cu.version}Client {cu.version}{cu.preload?.ready ? ` · ${cu.preload.version} preloaded` : ''}
                   {:else}Client version unknown{/if}
                 </button>
               {/if}
@@ -1009,6 +1015,12 @@
               {:else}
                 <div class="progress"><span></span></div>
               {/if}
+            {:else if g.preloading}
+              <!-- downloads in the background; Play stays available -->
+              {@const prog = taskProg[preloadKey(g)]}
+              <div class="activity-line"><span class="spinner"></span>Preloading {g.client_update?.preload?.version ?? 'the next version'}{#if prog}<span class="pct">{Math.floor(prog.pct)}%</span>{/if}</div>
+              <div class="activity-tail mono">{prog?.detail ? `${prog.detail} · ` : ''}<button class="link inline" onclick={() => api.cancelTask(preloadKey(g))}>Cancel</button></div>
+              <div class="progress" class:determinate={!!prog}><span style={prog ? `width: ${prog.pct}%` : ''}></span></div>
             {:else if g.running}
               <div class="activity-line">Playing. The servers stop when you close the game.</div>
             {:else if g.repo_status.dirty}
@@ -1019,8 +1031,8 @@
               {@const cu = g.client_update!}
               <button class="client-notice" class:on={clientMenu} data-menu-toggle title="More options" onclick={(e) => toggleClientMenu(e.currentTarget)}>
                 {#if cu.state === 'patch'}
-                  <span class="activity-line">A {cu.steps.join(', ')} update is available ({gib(cu.patch_bytes)}).</span>
-                  <span class="activity-tail">Click <b>Update client</b> to download and apply it.</span>
+                  <span class="activity-line">{cu.downloaded ? `The ${cu.steps.join(', ')} update is ready to install.` : `A ${cu.steps.join(', ')} update is available (${gib(cu.patch_bytes)}).`}</span>
+                  <span class="activity-tail">Click <b>Update client</b> to {cu.downloaded ? 'apply' : 'download and apply'} it.</span>
                 {:else}
                   <span class="activity-line">Your client is {cu.version}; the server needs {cu.required}.</span>
                   <span class="activity-tail">There's no update from {cu.version}. Click <b>Install new client</b>.</span>
@@ -1040,6 +1052,12 @@
               <span class="update-pill liquid-glass-chip"><span class="spinner"></span> {upd.text}</span>
             {:else if upd.phase === 'failed'}
               <button class="update-pill liquid-glass-chip" title="Details are in %LOCALAPPDATA%\KaysanLauncher\update-error.txt" onclick={() => api.updateCheck()}>{upd.text}</button>
+            {:else if g.client_ok && g.client_update?.preload && !g.client_update.preload.ready}
+              {@const next = g.client_update.preload}
+              <button class="client-notice" onclick={() => preloadClient(g)}>
+                <span class="activity-line">Preload {next.version} now ({gib(next.bytes)}).</span>
+                <span class="activity-tail">It installs once the server moves. <b>Click to download</b>.</span>
+              </button>
             {:else if layout === 'bar'}
               <div class="bar-info">
                 <span title={g.repo_status.head_subject ?? ''}>{g.repo_status.installed ? `${g.branches.find((b) => b.name === g.branch)?.label} · ${g.repo_status.head}${g.repo_status.behind ? ` · ${g.repo_status.behind} update${g.repo_status.behind === 1 ? '' : 's'}` : ''}` : 'Not installed'}</span>
@@ -1135,6 +1153,12 @@
               <button class="menu-item" role="menuitem" disabled={!!g.busy || g.running} onclick={() => askClientUpdate(g)}>
                 Update to {cu.required} <span class="menu-size">{gib(cu.patch_bytes)}</span>
               </button>
+            {/if}
+            {#if cu.preload}
+              <button class="menu-item" role="menuitem" disabled={cu.preload.ready || g.preloading} onclick={() => preloadClient(g)}>
+                {cu.preload.ready ? `${cu.preload.version} is preloaded` : g.preloading ? `Preloading ${cu.preload.version}…` : `Preload ${cu.preload.version}`} <span class="menu-size">{gib(cu.preload.bytes)}</span>
+              </button>
+              <p class="save-note">The server still needs {cu.required}. {cu.preload.version} installs when the server moves to it.</p>
             {/if}
             {#if cu.full_bytes}
               <button class="menu-item" role="menuitem" disabled={!!g.busy || g.running} onclick={() => askFullClient(g)}>

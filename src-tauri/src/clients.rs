@@ -37,6 +37,10 @@ pub struct GameIndex {
     pub version_prefix: String,
     /// The client version the server needs.
     pub current: String,
+    /// The next client version, offered as a download ahead of the server moving to it.
+    /// Ignored once `current` has caught up.
+    #[serde(default)]
+    pub preload: Option<String>,
     pub full: Option<FullClient>,
     /// A full client packed as `.tar.zst`; used instead of `full` when present. It has its own
     /// key because launchers before 0.1.20 can only extract zips: they ignore this one instead
@@ -245,6 +249,41 @@ pub struct ClientUpdate {
     pub patch_bytes: u64,
     pub full_version: Option<String>,
     pub full_bytes: Option<u64>,
+    /// Every patch in `steps` is already on disk (preloaded), so updating only applies them.
+    pub downloaded: bool,
+    /// The next version, when it can be downloaded ahead of time.
+    pub preload: Option<Preload>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Preload {
+    pub version: String,
+    pub bytes: u64,
+    /// Downloaded; it's applied once the server needs it.
+    pub ready: bool,
+}
+
+/// Where a client's patches are downloaded: next to the game folder, on the same drive.
+pub fn downloads_dir(client: &Path) -> PathBuf {
+    client.parent().unwrap_or(client).join("KaysanLauncher-downloads")
+}
+
+pub fn patch_file(downloads: &Path, p: &Patch) -> PathBuf {
+    downloads.join(p.url.rsplit('/').next().filter(|s| s.ends_with(".ziff")).unwrap_or("update.ziff"))
+}
+
+fn downloaded(steps: &[&Patch], client: &Path) -> bool {
+    let dir = downloads_dir(client);
+    !steps.is_empty() && steps.iter().all(|p| !p.approx && is_complete(&patch_file(&dir, p), p.size))
+}
+
+/// The patches to fetch ahead of time for a client that's on the current version.
+pub fn preload_steps<'a>(gi: &'a GameIndex, have: &str) -> Option<(&'a str, Vec<&'a Patch>)> {
+    let next = gi.preload.as_deref()?;
+    if cmp(have, &gi.current).is_ne() || cmp(next, &gi.current).is_le() {
+        return None;
+    }
+    chain(gi, have, next).map(|steps| (next, steps))
 }
 
 pub fn assess(gi: &GameIndex, client: Option<&Path>) -> ClientUpdate {
@@ -257,8 +296,15 @@ pub fn assess(gi: &GameIndex, client: Option<&Path>) -> ClientUpdate {
         patch_bytes: 0,
         full_version: gi.full.as_ref().map(|f| f.version.clone()),
         full_bytes: gi.full.as_ref().map(|f| f.size),
+        downloaded: false,
+        preload: None,
     };
-    let Some(v) = version else { return u };
+    let (Some(v), Some(dir)) = (version, client) else { return u };
+    u.preload = preload_steps(gi, &v).map(|(next, steps)| Preload {
+        version: next.to_string(),
+        bytes: steps.iter().map(|p| p.size).sum(),
+        ready: downloaded(&steps, dir),
+    });
     u.state = match cmp(&v, &gi.current) {
         std::cmp::Ordering::Equal => "current",
         std::cmp::Ordering::Greater => "newer",
@@ -266,6 +312,7 @@ pub fn assess(gi: &GameIndex, client: Option<&Path>) -> ClientUpdate {
             Some(c) => {
                 u.steps = c.iter().map(|p| format!("{} → {}", p.from, p.to)).collect();
                 u.patch_bytes = c.iter().map(|p| p.size).sum();
+                u.downloaded = downloaded(&c, dir);
                 "patch"
             }
             None => "full",
@@ -562,6 +609,8 @@ pub fn download_aria2(aria2: &Path, path_env: &str, url: &str, dest: &Path, size
         "--auto-file-renaming=false",
         "--allow-overwrite=true",
     ]);
+    // Closing the launcher mid-download must not leave aria2 writing the same file.
+    cmd.arg(format!("--stop-with-process={}", std::process::id()));
     cmd.arg("-d").arg(dir).arg("-o").arg(name).arg(url);
     let child = cmd
         .stdout(Stdio::piped())
@@ -958,6 +1007,46 @@ mod tests {
         std::fs::remove_file(dir.join("version_info")).unwrap();
         assert_eq!(assess(&g, Some(&dir)).state, "unknown");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preload_waits_for_the_server_then_is_reused() {
+        let base = std::env::temp_dir().join(format!("preload-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let client = base.join("client");
+        std::fs::create_dir_all(&client).unwrap();
+        let mut g = gi();
+        g.current = "3.5.2".into();
+        g.preload = Some("3.5.3".into());
+        let size = {
+            let p = g.patches.iter_mut().find(|p| p.to == "3.5.3").unwrap();
+            p.size = 4;
+            p.size
+        };
+        let has = |v: &str| std::fs::write(client.join("version_info"), format!("CNBetaWin{v}")).unwrap();
+
+        // Only a client on the current version is offered it.
+        has("3.5.1");
+        assert_eq!(assess(&g, Some(&client)).preload, None);
+        has("3.5.2");
+        let offer = |ready| Some(Preload { version: "3.5.3".into(), bytes: size, ready });
+        assert_eq!(assess(&g, Some(&client)).preload, offer(false));
+
+        // A partial download isn't ready; a finished one is, and the client stays playable.
+        let dir = downloads_dir(&client);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("zzz-3.5.2-3.5.3.ziff");
+        std::fs::write(&file, b"ab").unwrap();
+        assert_eq!(assess(&g, Some(&client)).preload, offer(false));
+        std::fs::write(&file, b"abcd").unwrap();
+        let u = assess(&g, Some(&client));
+        assert_eq!((u.state, u.preload), ("current", offer(true)));
+
+        // The server moves: the preloaded file is the update, and there's nothing left to preload.
+        g.current = "3.5.3".into();
+        let u = assess(&g, Some(&client));
+        assert_eq!((u.state, u.downloaded, u.preload), ("patch", true, None));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// Network test (run with --ignored): cancel a real ziff download partway, then

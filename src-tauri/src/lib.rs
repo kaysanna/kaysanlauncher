@@ -127,6 +127,8 @@ struct GameStatus {
     client_marker: &'static str,
     /// Game client version vs what the server needs; None for games without an index entry.
     client_update: Option<clients::ClientUpdate>,
+    /// The next client version is downloading.
+    preloading: bool,
     /// Extra DLLs loaded into the game when it starts.
     inject: Vec<inject::InjectDll>,
     /// XXMI's ZZMI DLL when XXMI Launcher is installed (kaysanrooms only).
@@ -189,6 +191,7 @@ fn status_of(st: &AppState, g: &'static GameDef, path_env: &str) -> GameStatus {
         // before that it would wrongly show "Playing".
         running: installed && procs::game_running(g.process_name, client_path.as_deref()),
         busy: st.busy.lock().unwrap().get(g.id).cloned(),
+        preloading: st.busy.lock().unwrap().contains_key(&preload_key(g)),
         client_ok: client_ok(g, client_path.as_deref()),
         client_update: gi.as_ref().map(|gi| {
             clients::assess(gi, client_path.as_deref().filter(|c| client_ok(g, Some(c))).map(Path::new))
@@ -798,6 +801,124 @@ fn client_closed(ctx: &Ctx, g: &GameDef) -> Result<(), String> {
     Ok(())
 }
 
+/// One patch to fetch: where it goes, and the link that answered.
+struct PatchJob<'a> {
+    patch: &'a clients::Patch,
+    file: PathBuf,
+    url: String,
+    size: u64,
+}
+
+fn plan_patches<'a>(ctx: &Ctx, steps: Vec<&'a clients::Patch>, downloads: &Path, full_hint: &str) -> Result<Vec<PatchJob<'a>>, String> {
+    // Check every link in the chain before downloading anything, so a dead link further
+    // along is reported now rather than after gigabytes of earlier updates.
+    ctx.phase("check", "Checking the download links");
+    let mut plan = Vec::new();
+    for p in steps {
+        let file = clients::patch_file(downloads, p);
+        if !p.approx && clients::is_complete(&file, p.size) {
+            plan.push(PatchJob { patch: p, file, url: p.url.clone(), size: p.size });
+            continue;
+        }
+        match clients::first_working(p.urls(), p.size, p.approx) {
+            Ok((url, size)) => {
+                if url != p.url {
+                    ctx.log(&format!("Using a mirror for {} → {}: {url}", p.from, p.to));
+                }
+                plan.push(PatchJob { patch: p, file, url: url.to_string(), size });
+            }
+            Err(why) => {
+                ctx.log(&format!("⚠ {} → {} link down: {why}", p.from, p.to));
+                return Err(clients::link_down_message(&format!("the {} → {} update", p.from, p.to), &why, full_hint));
+            }
+        }
+    }
+    Ok(plan)
+}
+
+/// Download one patch (resumable) and check it. Does nothing if it's already there.
+fn download_patch(ctx: &Ctx, aria2: &Path, downloads: &Path, job: &PatchJob, tag: &str, full_hint: &str) -> Result<(), String> {
+    let PatchJob { patch: p, file, url, size } = job;
+    let size = *size;
+    let partial = clients::partial_bytes(file);
+    let already = clients::is_complete(file, size);
+    if !already {
+        if let Some(free) = clients::free_bytes(downloads) {
+            // The rest of the download plus room for Zift's working files.
+            let need = size.saturating_sub(partial) + (2 << 30);
+            if free < need {
+                return Err(format!(
+                    "Not enough disk space on {}: the update needs about {}, {} is free.",
+                    downloads.display(),
+                    clients::gib(need),
+                    clients::gib(free)
+                ));
+            }
+        }
+    }
+    let msg = format!("Downloading the {} → {} update{tag}", p.from, p.to);
+    ctx.phase("client-download", &msg);
+    ctx.log(&format!("{url} → {}", file.display()));
+    clients::download_aria2(aria2, &ctx.path_env, url, file, size, &mut clients::Transfer {
+        cancelled: &|| ctx.cancelled(),
+        progress: &mut |d, t, s| ctx.progress("client-download", &msg, d as f64 * 100.0 / t as f64, transfer_detail(d, t, s)),
+        log: &|l| ctx.log(l),
+    })
+    .map_err(|e| {
+        // A link can go down mid-download; say so instead of "try again".
+        if e == clients::CANCELLED {
+            return e;
+        }
+        match clients::probe(url) {
+            clients::Link::Down(why) => clients::link_down_message(
+                &format!("the {} → {} update", p.from, p.to),
+                &format!("{}: {why}", url.split('/').nth(2).unwrap_or(url)),
+                &format!(" (the part already downloaded is kept){full_hint}"),
+            ),
+            clients::Link::Up(_) => e,
+        }
+    })?;
+    if let Some(sum) = &p.sha256 {
+        let m = format!("Checking the download{tag}");
+        ctx.phase("client-verify", &m);
+        clients::verify_sha256(file, sum, &mut clients::Transfer {
+            cancelled: &|| ctx.cancelled(),
+            progress: &mut |d, t, _| ctx.progress("client-verify", &m, d as f64 * 100.0 / t as f64, String::new()),
+            log: &|l| ctx.log(l),
+        })?;
+    }
+    Ok(())
+}
+
+/// Task key of a game's preload. It's separate from the game's own key, so the player can
+/// keep playing while the next version downloads.
+fn preload_key(g: &GameDef) -> String {
+    format!("{}:preload", g.id)
+}
+
+/// Download the next client version's patches without applying them: until the server moves,
+/// it only accepts the current version. `client_update` finds the files and applies them.
+fn step_client_preload(ctx: &Ctx, g: &GameDef) -> Result<Outcome, String> {
+    ctx.phase("check", "Checking the next client version");
+    ctx.st.refresh_index();
+    let gi = ctx.st.game_index(g).ok_or("There are no client updates listed for this game.")?;
+    let client = ctx.st.client_path(g).filter(|c| client_ok(g, Some(c))).ok_or("Choose your game folder first.")?;
+    let client = PathBuf::from(client);
+    let have = clients::installed_version(&gi, &client)
+        .ok_or_else(|| format!("Couldn't read the client version ({} is missing).", gi.version_file))?;
+    let (next, steps) = clients::preload_steps(&gi, &have).ok_or("There's nothing to preload for this client right now.")?;
+    let downloads = clients::downloads_dir(&client);
+    std::fs::create_dir_all(&downloads).map_err(|e| format!("Can't create {}: {e}", downloads.display()))?;
+    let aria2 = clients::aria2_exe(&ctx.st.tools)?;
+    let plan = plan_patches(ctx, steps, &downloads, "")?;
+    let n = plan.len();
+    for (i, job) in plan.iter().enumerate() {
+        let tag = if n > 1 { format!(" ({}/{n})", i + 1) } else { String::new() };
+        download_patch(ctx, &aria2, &downloads, job, &tag, "")?;
+    }
+    Ok(Outcome::Done(format!("{next} is preloaded. Keep playing on {have}; the launcher installs {next} when the server moves to it.")))
+}
+
 /// Download each ziff from the installed version up to the one the server needs and
 /// apply it with Zift.
 fn step_client_update(ctx: &Ctx, g: &GameDef) -> Result<Outcome, String> {
@@ -814,85 +935,17 @@ fn step_client_update(ctx: &Ctx, g: &GameDef) -> Result<Outcome, String> {
         return Ok(Outcome::Done(format!("The game client is already {}.", gi.current)));
     }
     client_closed(ctx, g)?;
-    let downloads = client.parent().unwrap_or(&client).join("KaysanLauncher-downloads");
+    let downloads = clients::downloads_dir(&client);
     std::fs::create_dir_all(&downloads).map_err(|e| format!("Can't create {}: {e}", downloads.display()))?;
     let zift = clients::zift_exe(&ctx.st.tools)?;
     let aria2 = clients::aria2_exe(&ctx.st.tools)?;
-    // Check every link in the chain before downloading anything, so a dead link further
-    // along is reported now rather than after gigabytes of earlier updates.
-    ctx.phase("check", "Checking the download links");
     let full_hint = format!(", or use Install new client to download the full {} client", gi.current);
-    let mut plan = Vec::new();
-    for p in steps {
-        let name = p.url.rsplit('/').next().filter(|s| s.ends_with(".ziff")).unwrap_or("update.ziff");
-        let file = downloads.join(name);
-        if !p.approx && clients::is_complete(&file, p.size) {
-            plan.push((p, file, p.url.clone(), p.size));
-            continue;
-        }
-        match clients::first_working(p.urls(), p.size, p.approx) {
-            Ok((url, size)) => {
-                if url != p.url {
-                    ctx.log(&format!("Using a mirror for {} → {}: {url}", p.from, p.to));
-                }
-                plan.push((p, file, url.to_string(), size));
-            }
-            Err(why) => {
-                ctx.log(&format!("⚠ {} → {} link down: {why}", p.from, p.to));
-                return Err(clients::link_down_message(&format!("the {} → {} update", p.from, p.to), &why, &full_hint));
-            }
-        }
-    }
+    let plan = plan_patches(ctx, steps, &downloads, &full_hint)?;
     let n = plan.len();
-    for (i, (p, file, url, size)) in plan.into_iter().enumerate() {
+    for (i, job) in plan.into_iter().enumerate() {
         let tag = if n > 1 { format!(" ({}/{n})", i + 1) } else { String::new() };
-        let partial = clients::partial_bytes(&file);
-        let already = clients::is_complete(&file, size);
-        if !already {
-            if let Some(free) = clients::free_bytes(&downloads) {
-                // The rest of the download plus room for Zift's working files.
-                let need = size.saturating_sub(partial) + (2 << 30);
-                if free < need {
-                    return Err(format!(
-                        "Not enough disk space on {}: the update needs about {}, {} is free.",
-                        downloads.display(),
-                        clients::gib(need),
-                        clients::gib(free)
-                    ));
-                }
-            }
-        }
-        let msg = format!("Downloading the {} → {} update{tag}", p.from, p.to);
-        ctx.phase("client-download", &msg);
-        ctx.log(&format!("{url} → {}", file.display()));
-        clients::download_aria2(&aria2, &ctx.path_env, &url, &file, size, &mut clients::Transfer {
-            cancelled: &|| ctx.cancelled(),
-            progress: &mut |d, t, s| ctx.progress("client-download", &msg, d as f64 * 100.0 / t as f64, transfer_detail(d, t, s)),
-            log: &|l| ctx.log(l),
-        })
-        .map_err(|e| {
-            // A link can go down mid-download; say so instead of "try again".
-            if e == clients::CANCELLED {
-                return e;
-            }
-            match clients::probe(&url) {
-                clients::Link::Down(why) => clients::link_down_message(
-                    &format!("the {} → {} update", p.from, p.to),
-                    &format!("{}: {why}", url.split('/').nth(2).unwrap_or(&url)),
-                    &format!(" (the part already downloaded is kept){full_hint}"),
-                ),
-                clients::Link::Up(_) => e,
-            }
-        })?;
-        if let Some(sum) = &p.sha256 {
-            let m = format!("Checking the download{tag}");
-            ctx.phase("client-verify", &m);
-            clients::verify_sha256(&file, sum, &mut clients::Transfer {
-                cancelled: &|| ctx.cancelled(),
-                progress: &mut |d, t, _| ctx.progress("client-verify", &m, d as f64 * 100.0 / t as f64, String::new()),
-                log: &|l| ctx.log(l),
-            })?;
-        }
+        download_patch(ctx, &aria2, &downloads, &job, &tag, &full_hint)?;
+        let PatchJob { patch: p, file, .. } = job;
         // The game may have been started while the download ran.
         client_closed(ctx, g)?;
         ctx.phase("client-prepare", "Making game files writable");
@@ -1071,6 +1124,8 @@ async fn overview(st: State<'_, Shared>) -> Result<serde_json::Value, String> {
     .map_err(|e| e.to_string())
 }
 
+const CLIENT_UPDATE_LABEL: &str = "Updating the game client";
+
 #[tauri::command]
 fn start(app: AppHandle, game: String, action: String, opts: Option<StartOpts>) -> Result<(), String> {
     let g = games::find(&game)?;
@@ -1086,11 +1141,25 @@ fn start(app: AppHandle, game: String, action: String, opts: Option<StartOpts>) 
         "launch" => "Launching",
         "tc_apply" => "Swapping in the TC save",
         "tc_restore" => "Restoring your save",
-        "client_update" => "Updating the game client",
+        "client_update" => CLIENT_UPDATE_LABEL,
         "client_full" => "Downloading the full game client",
         _ => "Working",
     };
     let a = action.clone();
+    // The preload and the update write the same files, so they never run together.
+    {
+        let st = app.state::<Shared>();
+        let busy = st.busy.lock().unwrap();
+        if action == "client_update" && busy.contains_key(&preload_key(g)) {
+            return Err("The next version is still downloading. Let it finish, or cancel it first.".into());
+        }
+        if action == "client_preload" && busy.get(g.id).is_some_and(|b| b == CLIENT_UPDATE_LABEL) {
+            return Err("The game client is being updated. Preload once that's done.".into());
+        }
+    }
+    if action == "client_preload" {
+        return spawn_task(app, &preload_key(g), "Preloading the next game client", move |ctx| step_client_preload(ctx, g));
+    }
     spawn_task(app, g.id, label, move |ctx| run_action(ctx, g, &a, &opts))
 }
 
