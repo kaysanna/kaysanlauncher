@@ -811,6 +811,7 @@ mod tests {
         assert!(chain(&g, "3.4.0", "3.5.2").is_none());
         assert_eq!(chain(&g, "3.5.2", "3.5.2").unwrap().len(), 0);
         assert_eq!(chain(&g, "3.5.1", "3.5.2").unwrap().len(), 1);
+        assert_eq!(chain(&g, "3.5.2", "3.5.3").unwrap().len(), 1, "3.5.3 update is listed ahead of the server moving to it");
     }
 
     #[test]
