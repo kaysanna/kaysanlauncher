@@ -1003,10 +1003,15 @@ fn step_client_update(ctx: &Ctx, g: &GameDef) -> Result<Outcome, String> {
         if let Some(last_line) = screen.last().filter(|_| logged < screen.len()) {
             ctx.log(last_line);
         }
-        let errors: Vec<String> = screen.iter().filter_map(|l| l.trim_start().strip_prefix("Error:").map(|e| e.trim().to_string())).collect();
-        if code != 0 || screen.iter().any(|l| l.contains("Completed with errors")) {
-            let why = errors.first().cloned().unwrap_or_else(|| last_error(&screen, "Zift reported an error"));
-            return Err(format!("The update didn't apply: {why}. The download is kept; trying again resumes where it stopped."));
+        match clients::zift_result(code, &screen) {
+            clients::ZiftResult::Applied => {}
+            clients::ZiftResult::NoCrashReporter => {
+                ctx.log("Unity's crash reporter isn't in the game folder. The game doesn't need it; everything else was updated.");
+            }
+            clients::ZiftResult::Failed(why) => {
+                let why = why.unwrap_or_else(|| last_error(&screen, "Zift reported an error"));
+                return Err(format!("The update didn't apply: {why}. The download is kept; trying again resumes where it stopped."));
+            }
         }
         let now = clients::installed_version(&gi, &client).unwrap_or_default();
         if now != p.to {

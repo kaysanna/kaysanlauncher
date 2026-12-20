@@ -704,6 +704,37 @@ pub fn zift_percent(line: &str) -> Option<(&'static str, f64)> {
     Some((stage, pct))
 }
 
+/// Unity's crash reporter. Players delete it; the game runs without it, and Zift still
+/// updates every other file when it's missing.
+const CRASH_REPORTER: &str = "UnityCrashHandler64.exe";
+
+#[derive(Debug, PartialEq)]
+pub enum ZiftResult {
+    Applied,
+    /// Everything was updated except the crash reporter, which isn't in the folder.
+    NoCrashReporter,
+    /// The first error that matters, or None when Zift gave no reason.
+    Failed(Option<String>),
+}
+
+/// What a finished Zift run means, from its exit code and output. Its errors look like
+/// `Error: Checking source: data/a.blk (MissingRequiredSource)`.
+pub fn zift_result(code: i32, screen: &[String]) -> ZiftResult {
+    let finished_with_errors = screen.iter().any(|l| l.contains("Completed with errors"));
+    if code == 0 && !finished_with_errors {
+        return ZiftResult::Applied;
+    }
+    let errors: Vec<&str> = screen.iter().filter_map(|l| l.trim_start().strip_prefix("Error:")).map(str::trim).collect();
+    // "<stage>: <file> (<reason>)"
+    let about_reporter = |e: &str| e.split_once(": ").and_then(|(_, f)| f.rsplit_once(" (")).is_some_and(|(f, _)| f == CRASH_REPORTER);
+    match errors.iter().find(|e| !about_reporter(e)) {
+        Some(e) => ZiftResult::Failed(Some(e.to_string())),
+        // Only a run that got to the end counts; one that stopped early may have skipped files.
+        None if finished_with_errors && !errors.is_empty() => ZiftResult::NoCrashReporter,
+        None => ZiftResult::Failed(errors.first().map(|e| e.to_string())),
+    }
+}
+
 /// Zift keeps resume state in `<game>\.zift-work`.
 pub fn zift_work(client: &Path) -> PathBuf {
     client.join(".zift-work")
@@ -1313,11 +1344,65 @@ mod tests {
         assert_eq!(std::fs::read(app.join("data.bin")).unwrap(), changed);
         let gi = gi();
         assert_eq!(installed_version(&gi, &app).as_deref(), Some("3.5.0"));
+        assert_eq!(zift_result(code, &screen), ZiftResult::Applied);
         // Zift leaves its working folder behind; the launcher removes it.
         assert!(zift_work(&app).exists());
         assert!(remove_zift_work(&app).unwrap());
         assert!(!zift_work(&app).exists());
         assert!(!remove_zift_work(&app).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Real Zift runs on a folder without the crash reporter (fine) and without a game file (not fine).
+    #[test]
+    fn missing_crash_reporter_is_not_a_failed_update() {
+        let dir = std::env::temp_dir().join(format!("zift-reporter-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let blob: Vec<u8> = (0..400_000u32).map(|i| (i * 13 % 241) as u8).collect();
+        let client = |name: &str, version: &str, reporter: &str| {
+            let d = dir.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            let with = |tail: &str| [blob.as_slice(), tail.as_bytes()].concat();
+            std::fs::write(d.join("version_info"), format!("CNBetaWin{version}")).unwrap();
+            std::fs::write(d.join("data.blk"), with(version)).unwrap();
+            std::fs::write(d.join(CRASH_REPORTER), with(reporter)).unwrap();
+            d
+        };
+        let zift = zift_exe(&dir.join("tools")).unwrap();
+        let path = std::env::var("PATH").unwrap_or_default();
+        // The reporter can be changed by the update or the same in both versions.
+        for reporter in ["3.5.3", "3.5.2"] {
+            let (old, new) = (client("old", "3.5.2", "3.5.2"), client("new", "3.5.3", reporter));
+            let delta = dir.join(format!("{reporter}.ziff"));
+            let mut c = crate::procs::command(&zift.display().to_string(), &path);
+            c.arg(&old).arg(&new).arg(&delta).args(["-a", "-y", "--integration", "n", "--source-version", "3.5.2", "--target-version", "3.5.3"]);
+            assert_eq!(crate::procs::stream(c, |_| {}).unwrap().code, 0);
+            let apply = |missing: &[&str]| {
+                let _ = std::fs::remove_dir_all(dir.join("game"));
+                let game = client("game", "3.5.2", "3.5.2");
+                for f in missing {
+                    std::fs::remove_file(game.join(f)).unwrap();
+                }
+                let args = [delta.as_os_str(), game.as_os_str(), std::ffi::OsStr::new("-a"), std::ffi::OsStr::new("-y")];
+                let (code, screen) = crate::conpty::run(&zift, &args, &game, |_| {}).unwrap();
+                (zift_result(code, &screen), game, screen)
+            };
+            assert_eq!(apply(&[]).0, ZiftResult::Applied);
+            let (r, game, screen) = apply(&[CRASH_REPORTER]);
+            assert_eq!(r, ZiftResult::NoCrashReporter, "{screen:?}");
+            for f in ["version_info", "data.blk"] {
+                assert!(std::fs::read(game.join(f)).unwrap() == std::fs::read(new.join(f)).unwrap(), "{f} wasn't updated");
+            }
+            // A missing game file still fails, and is the one named.
+            for missing in [&["data.blk"][..], &["data.blk", CRASH_REPORTER]] {
+                let (r, _, screen) = apply(missing);
+                assert!(matches!(&r, ZiftResult::Failed(Some(e)) if e.contains("data.blk")), "{r:?} {screen:?}");
+            }
+        }
+        // Stopped before the end: never treated as updated.
+        let early = ["Error: Checking source: UnityCrashHandler64.exe (MissingRequiredSource)".to_string()];
+        assert!(matches!(zift_result(1, &early), ZiftResult::Failed(Some(_))));
+        assert_eq!(zift_result(1, &[]), ZiftResult::Failed(None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
