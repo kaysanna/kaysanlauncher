@@ -25,7 +25,7 @@
   const LIVEMETER_URL = 'https://github.com/kaysanna/livemeter/releases/latest';
   const AZURECTL_URL = 'https://github.com/kaysanna/azurectl/releases/latest';
   const COMPANIONS = [
-    { name: 'LiveMeter', purpose: 'Live damage meter and combat reports for kaysanrooms', url: LIVEMETER_URL },
+    { name: 'LiveMeter', purpose: 'Damage meter, combat reports and editors for characters, Drive Discs and Deadly Assault', url: LIVEMETER_URL },
     { name: 'AzureCTL', purpose: 'Admin controls for the Azurepro server: characters, gear, Anima, Kibo and World Difficulty', url: AZURECTL_URL },
   ];
   // Extra DLLs (XXMI and the like) loaded into the game when it starts.
@@ -753,7 +753,7 @@
               <div class="setting">
                 <div class="grow">
                   <div class="setting-name">LiveMeter</div>
-                  <div class="setting-desc">Live damage meter and combat reports for kaysanrooms, plus server admin tools. Download LiveMeter.exe from GitHub and run it; it updates itself.</div>
+                  <div class="setting-desc">Damage meter and combat reports, plus editors for characters, Drive Discs and Deadly Assault zones. Updates itself.</div>
                 </div>
                 <div class="row gap-sm">
                   <button class="btn ghost" onclick={() => openDownload(LIVEMETER_URL)}>Get LiveMeter</button>
