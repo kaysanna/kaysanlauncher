@@ -237,6 +237,9 @@ html[data-theme='light'] .link { color: var(--accent); }
 .modal { width: min(480px, calc(100vw - 48px)); padding: 24px 26px 20px; }
 .modal h2 { margin: 0 0 8px; font-size: 19px; font-family: var(--font-display); }
 .modal p { margin: 0 0 18px; color: var(--muted); }
+.intro ul { margin: -6px 0 14px; padding-left: 20px; display: grid; gap: 6px; }
+.intro li::marker { color: var(--accent); }
+.intro .intro-foot { font-size: 13px; }
 .remember { display: flex; align-items: center; gap: 8px; margin: -6px 0 18px; font-size: 13px; color: var(--muted); }
 
 @media (prefers-reduced-motion: reduce) {

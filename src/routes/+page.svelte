@@ -142,6 +142,16 @@
   let game = $derived(ov?.games.find((g) => g.id === selected) ?? ov?.games[0] ?? null);
   let missingRequired = $derived(prereqs.filter((p) => p.required && !p.ok));
 
+  // One-time heads-up about LiveMeter, shown only in this launcher version.
+  const LIVEMETER_INTRO_VERSION = '0.1.24';
+  let introDismissed = $state(load('livemeter-intro', '0') === '1');
+  let showIntro = $derived(!introDismissed && ov?.settings.version === LIVEMETER_INTRO_VERSION && upd.phase !== 'installing');
+  function closeIntro(download: boolean) {
+    introDismissed = true;
+    remember('livemeter-intro', '1');
+    if (download) openDownload(LIVEMETER_URL);
+  }
+
   function load(key: string, fallback: string) {
     try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; }
   }
@@ -1255,6 +1265,25 @@
       <div class="toast liquid-glass-menu {t.kind}">{t.text}</div>
     {/each}
   </div>
+
+  {#if showIntro && !confirm}
+    <div class="liquid-glass-scrim" role="dialog" aria-modal="true" aria-labelledby="intro-title">
+      <div class="modal intro liquid-glass liquid-glass--modal" use:glass={{ blurRadius: 9 }}>
+        <h2 id="intro-title">Have you tried LiveMeter?</h2>
+        <p>LiveMeter is a free companion app for kaysanrooms. It runs next to the game and lets you:</p>
+        <ul>
+          <li>See your team's damage live while you fight</li>
+          <li>Open a full combat report after every battle</li>
+          <li>Edit your characters, Drive Discs and Deadly Assault zones</li>
+        </ul>
+        <p class="intro-foot">It's optional and updates itself. You can always find it under Settings.</p>
+        <div class="row gap end">
+          <button class="btn ghost" onclick={() => closeIntro(false)}>Not now</button>
+          <button class="btn" onclick={() => closeIntro(true)}>Get LiveMeter</button>
+        </div>
+      </div>
+    </div>
+  {/if}
 
   {#if confirm}
     {@const c = confirm}
