@@ -24,6 +24,8 @@
   /** Companion apps' download pages (latest GitHub release), opened in the default browser. */
   const LIVEMETER_URL = 'https://github.com/kaysanna/livemeter/releases/latest';
   const AZURECTL_URL = 'https://github.com/kaysanna/azurectl/releases/latest';
+  /** Beta Deadly Assault and Shiyu Defense runs players upload to endgame.moe. */
+  const BETA_RUNS_URL = 'https://endgame.moe/beta-runs';
   const COMPANIONS = [
     { name: 'LiveMeter', purpose: 'Damage meter, combat reports and editors for characters, Drive Discs and Deadly Assault', url: LIVEMETER_URL },
     { name: 'AzureCTL', purpose: 'Admin controls for the Azurepro server: characters, gear, Anima, Kibo and World Difficulty', url: AZURECTL_URL },
@@ -778,6 +780,15 @@
                   <button class="btn ghost" onclick={() => openDownload(AZURECTL_URL)}>Get AzureCTL</button>
                 </div>
               </div>
+              <div class="setting">
+                <div class="grow">
+                  <div class="setting-name">Beta Runs on endgame.moe</div>
+                  <div class="setting-desc">Browse and upload Deadly Assault and Shiyu Defense runs from the beta, filtered by team cost.</div>
+                </div>
+                <div class="row gap-sm">
+                  <button class="btn ghost" onclick={() => openDownload(BETA_RUNS_URL)}>Open Beta Runs</button>
+                </div>
+              </div>
             </div>
 
             {#each ov.games.filter((x) => x.id === injGame) as g (g.id)}
@@ -947,6 +958,12 @@
                   {#if !g.client_ok}Get the game
                   {:else if cu.version}Client {cu.version}{cu.preload?.ready ? ` · ${cu.preload.version} preloaded` : ''}
                   {:else}Client version unknown{/if}
+                </button>
+              {/if}
+              {#if g.id === 'kaysanrooms'}
+                <button class="info-chip" title="Deadly Assault and Shiyu Defense runs from the beta, on endgame.moe" onclick={() => openDownload(BETA_RUNS_URL)}>
+                  <svg viewBox="0 0 24 24"><path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0zM7 6H4v1a3 3 0 0 0 3 3M17 6h3v1a3 3 0 0 1-3 3" /></svg>
+                  Beta Runs<span class="chip-action">endgame.moe</span>
                 </button>
               {/if}
             </div>
