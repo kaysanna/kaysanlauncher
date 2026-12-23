@@ -154,6 +154,15 @@
     if (download) openDownload(LIVEMETER_URL);
   }
 
+  // One-time heads-up about Beta Runs on endgame.moe, shown once to every player.
+  let runsDismissed = $state(load('beta-runs-intro', '0') === '1');
+  let showRunsIntro = $derived(!runsDismissed && !!ov && !showIntro && upd.phase !== 'installing');
+  function closeRunsIntro(open: boolean) {
+    runsDismissed = true;
+    remember('beta-runs-intro', '1');
+    if (open) openDownload(BETA_RUNS_URL);
+  }
+
   function load(key: string, fallback: string) {
     try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; }
   }
@@ -1297,6 +1306,25 @@
         <div class="row gap end">
           <button class="btn ghost" onclick={() => closeIntro(false)}>Not now</button>
           <button class="btn" onclick={() => closeIntro(true)}>Get LiveMeter</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if showRunsIntro && !confirm}
+    <div class="liquid-glass-scrim" role="dialog" aria-modal="true" aria-labelledby="runs-title">
+      <div class="modal intro liquid-glass liquid-glass--modal" use:glass={{ blurRadius: 9 }}>
+        <h2 id="runs-title">Upload your Deadly Assault runs</h2>
+        <p>endgame.moe now has a Beta Runs archive. You can:</p>
+        <ul>
+          <li>Upload your Deadly Assault and Shiyu Defense runs</li>
+          <li>See how other players cleared each phase and boss</li>
+          <li>Filter runs by version, difficulty, team cost and agents</li>
+        </ul>
+        <p class="intro-foot">There's a Beta Runs button on the kaysanrooms page and in Settings.</p>
+        <div class="row gap end">
+          <button class="btn ghost" onclick={() => closeRunsIntro(false)}>Not now</button>
+          <button class="btn" onclick={() => closeRunsIntro(true)}>Open Beta Runs</button>
         </div>
       </div>
     </div>
