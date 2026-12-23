@@ -144,10 +144,10 @@
   let game = $derived(ov?.games.find((g) => g.id === selected) ?? ov?.games[0] ?? null);
   let missingRequired = $derived(prereqs.filter((p) => p.required && !p.ok));
 
-  // One-time heads-up about LiveMeter, shown only in this launcher version.
-  const LIVEMETER_INTRO_VERSION = '0.1.24';
+  // One-time heads-up about LiveMeter, shown once to every player (not tied to a version,
+  // so skipping a release doesn't skip it).
   let introDismissed = $state(load('livemeter-intro', '0') === '1');
-  let showIntro = $derived(!introDismissed && ov?.settings.version === LIVEMETER_INTRO_VERSION && upd.phase !== 'installing');
+  let showIntro = $derived(!introDismissed && !!ov && upd.phase !== 'installing');
   function closeIntro(download: boolean) {
     introDismissed = true;
     remember('livemeter-intro', '1');

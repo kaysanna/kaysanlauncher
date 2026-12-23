@@ -148,5 +148,3 @@ export function mockUpdateStatus() {
     ? { phase: 'idle', text: '', version: null, progress: 0 }
     : { phase: 'ready', text: 'Update downloaded — Restart now to apply', version: 'v0.2.0', progress: 1 };
 }
-// The one-time LiveMeter heads-up only shows in the launcher version it was made for.
-if (scene === 'livemeter-intro') mockOverview.settings.version = '0.1.24';
