@@ -144,10 +144,13 @@
   let game = $derived(ov?.games.find((g) => g.id === selected) ?? ov?.games[0] ?? null);
   let missingRequired = $derived(prereqs.filter((p) => p.required && !p.ok));
 
+  // The popups wait until the launcher knows whether it opens on Setup, and while Setup is
+  // open, so new players finish setup first.
+  let setupDecided = $state(false);
   // One-time heads-up about LiveMeter, shown once to every player (not tied to a version,
   // so skipping a release doesn't skip it).
   let introDismissed = $state(load('livemeter-intro', '0') === '1');
-  let showIntro = $derived(!introDismissed && !!ov && upd.phase !== 'installing');
+  let showIntro = $derived(!introDismissed && !!ov && setupDecided && view !== 'setup' && upd.phase !== 'installing');
   function closeIntro(download: boolean) {
     introDismissed = true;
     remember('livemeter-intro', '1');
@@ -156,7 +159,7 @@
 
   // One-time heads-up about Beta Runs on endgame.moe, shown once to every player.
   let runsDismissed = $state(load('beta-runs-intro', '0') === '1');
-  let showRunsIntro = $derived(!runsDismissed && !!ov && !showIntro && upd.phase !== 'installing');
+  let showRunsIntro = $derived(!runsDismissed && !!ov && setupDecided && view !== 'setup' && !showIntro && upd.phase !== 'installing');
   function closeRunsIntro(open: boolean) {
     runsDismissed = true;
     remember('beta-runs-intro', '1');
@@ -527,7 +530,7 @@
       const firstTime = load('setup-seen', '0') !== '1';
       if (firstTime || prereqs.some((p) => p.required && !p.ok)) view = 'setup';
       remember('setup-seen', '1');
-    });
+    }).finally(() => (setupDecided = true));
     const poll = setInterval(refresh, 5000);
     const clock = setInterval(() => { if (Object.values(phaseInfo).some(Boolean)) now = Date.now(); }, 250);
     const checks = setInterval(backgroundChecks, CHECK_EVERY_MS);
