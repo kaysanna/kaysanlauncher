@@ -163,6 +163,27 @@
     if (open) openDownload(BETA_RUNS_URL);
   }
 
+  /** Stack a column of chips widest first. Re-sorts when a chip is added, removed or changes size. */
+  function longestFirst(node: HTMLElement) {
+    const sort = () => {
+      const kids = [...node.children] as HTMLElement[];
+      kids
+        .map((k) => [k, k.getBoundingClientRect().width] as const)
+        .sort((a, b) => b[1] - a[1])
+        .forEach(([k], i) => (k.style.order = String(i)));
+    };
+    const sizes = new ResizeObserver(sort);
+    const watch = () => {
+      sizes.disconnect();
+      for (const k of node.children) sizes.observe(k);
+      sort();
+    };
+    const list = new MutationObserver(watch);
+    list.observe(node, { childList: true });
+    watch();
+    return { destroy: () => { sizes.disconnect(); list.disconnect(); } };
+  }
+
   /** Last part of a folder path: `D:\Games\CNBetaWin3.5.3` → `CNBetaWin3.5.3`. */
   /** Folder and version share one chip when the client menu is there to show the path. */
   function oneClientChip(g: GameStatus) {
@@ -942,7 +963,7 @@
 
           {#if layout === 'line'}
             <!-- 1: one line of chips under the title -->
-            <div class="info-line">
+            <div class="info-line" use:longestFirst>
               {#if g.repo_status.installed}
                 <span class="info-chip" title={g.repo_status.head_subject ?? ''}>
                   <svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="2" /><circle cx="6" cy="18" r="2" /><circle cx="18" cy="8" r="2" /><path d="M6 8v8M18 10c0 4-6 3-10 6" /></svg>
