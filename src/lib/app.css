@@ -240,6 +240,10 @@ html[data-theme='light'] .link { color: var(--accent); }
 .intro ul { margin: -6px 0 14px; padding-left: 20px; display: grid; gap: 6px; }
 .intro li::marker { color: var(--accent); }
 .intro .intro-foot { font-size: 13px; }
+.split-chip { gap: 9px; }
+.split-chip .chip-part { display: inline-flex; align-items: center; gap: 7px; padding: 0; border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
+.split-chip .chip-part.chip-action { color: var(--accent-2); }
+.client-menu .client-path { margin: 2px 0 8px; font-size: 12px; color: var(--muted); word-break: break-all; user-select: text; }
 .remember { display: flex; align-items: center; gap: 8px; margin: -6px 0 18px; font-size: 13px; color: var(--muted); }
 
 @media (prefers-reduced-motion: reduce) {

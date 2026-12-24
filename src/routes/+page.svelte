@@ -163,6 +163,15 @@
     if (open) openDownload(BETA_RUNS_URL);
   }
 
+  /** Last part of a folder path: `D:\Games\CNBetaWin3.5.3` → `CNBetaWin3.5.3`. */
+  /** Folder and version share one chip when the client menu is there to show the path. */
+  function oneClientChip(g: GameStatus) {
+    return g.client_ok && !!g.client_update && !clientOutdated(g);
+  }
+  function folderName(path: string | null) {
+    return path?.split(/[\\/]/).filter(Boolean).pop() ?? '';
+  }
+
   function load(key: string, fallback: string) {
     try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; }
   }
@@ -942,12 +951,13 @@
               {:else}
                 <span class="info-chip muted-chip">Not installed</span>
               {/if}
-              {#if g.client_ok}
+              {#if g.client_ok && !oneClientChip(g)}
+                <!-- No client menu here, so the folder gets its own chip; just its name, the full path on hover. -->
                 <button class="info-chip" title={g.client_path ?? ''} onclick={() => chooseClient(g)}>
                   <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>
-                  <span class="chip-path">{g.client_path}</span><span class="chip-action">Change</span>
+                  <span class="chip-path">{folderName(g.client_path)}</span><span class="chip-action">Change</span>
                 </button>
-              {:else}
+              {:else if !g.client_ok}
                 <button class="info-chip action-chip" onclick={() => chooseClient(g)}>
                   <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>
                   Choose game folder
@@ -955,7 +965,10 @@
               {/if}
               {#if g.client_update && !clientOutdated(g)}
                 {@const cu = g.client_update}
-                <button class="info-chip" class:on={clientMenu} data-menu-toggle title="Game client" onclick={(e) => toggleClientMenu(e.currentTarget)}>
+                <!-- Version and game folder in one chip: the version opens the client menu (which shows
+                     the full path), Change picks another folder. -->
+                <span class="info-chip split-chip" class:on={clientMenu}>
+                <button class="chip-part" data-menu-toggle title={g.client_path ? `Game client · ${g.client_path}` : 'Game client'} onclick={(e) => toggleClientMenu(e.currentTarget.parentElement ?? e.currentTarget)}>
                   {#if g.client_ok && cu.state === 'current'}
                     <!-- up to date -->
                     <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M8 12.5l2.7 2.7L16 9.8" /></svg>
@@ -968,6 +981,10 @@
                   {:else if cu.version}Client {cu.version}{cu.preload?.ready ? ` · ${cu.preload.version} preloaded` : ''}
                   {:else}Client version unknown{/if}
                 </button>
+                {#if g.client_ok}
+                  <button class="chip-part chip-action" title={`Use a different game folder (now ${g.client_path})`} onclick={() => { clientMenu = false; chooseClient(g); }}>Change</button>
+                {/if}
+                </span>
               {/if}
               {#if g.id === 'kaysanrooms'}
                 <button class="info-chip" title="Deadly Assault and Shiyu Defense runs from the beta, on endgame.moe" onclick={() => openDownload(BETA_RUNS_URL)}>
@@ -1177,6 +1194,7 @@
           {@const cu = g.client_update}
           <div class="save-menu client-menu liquid-glass-menu" role="menu" style="left: {clientMenuPos.x}px; {clientMenuPos.top !== undefined ? `top: ${clientMenuPos.top}px` : `bottom: ${clientMenuPos.bottom}px`}">
             <div class="card-label">Game client</div>
+            {#if g.client_path}<p class="client-path mono" title={g.client_path}>{g.client_path}</p>{/if}
             <p class="save-state">
               {#if !g.client_ok}No game folder chosen. The server needs the {cu.required} client.
               {:else if cu.state === 'current'}Your client is {cu.version}, the version the server needs.
