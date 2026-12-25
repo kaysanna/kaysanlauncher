@@ -6,6 +6,10 @@ export interface Branch {
   name: string;
   label: string;
   note: string;
+  /** Per-branch subtitle, game folder hint and client folder (empty = the game's). */
+  subtitle?: string;
+  client_hint?: string;
+  client_data?: string;
 }
 
 export interface RepoStatus {

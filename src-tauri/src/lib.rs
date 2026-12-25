@@ -42,8 +42,10 @@ impl AppState {
     fn install_root(&self) -> PathBuf {
         self.config.lock().unwrap().install_root.clone().unwrap_or_else(|| self.default_root.clone())
     }
+    /// The checkout of the selected branch.
     fn checkout(&self, g: &GameDef) -> PathBuf {
-        self.install_root().join(g.id)
+        let branch = self.branch(g);
+        self.install_root().join(g.folder(&branch))
     }
     fn branch(&self, g: &GameDef) -> String {
         let cfg = self.config.lock().unwrap();
@@ -82,8 +84,26 @@ impl AppState {
         *cache = Some((std::time::Instant::now(), p.clone()));
         p
     }
+    /// Game folder for the selected branch.
     fn client_path(&self, g: &GameDef) -> Option<String> {
-        self.config.lock().unwrap().games.get(g.id).and_then(|c| c.client_path.clone())
+        let branch = self.branch(g);
+        let cfg = self.config.lock().unwrap();
+        let c = cfg.games.get(g.id)?;
+        if g.branch_folders && branch != g.default_branch() {
+            c.branch_clients.get(&branch).cloned()
+        } else {
+            c.client_path.clone()
+        }
+    }
+    fn set_client_path(&self, g: &GameDef, path: String) {
+        let branch = self.branch(g);
+        let mut cfg = self.config.lock().unwrap();
+        let c = cfg.game(g.id);
+        if g.branch_folders && branch != g.default_branch() {
+            c.branch_clients.insert(branch, path);
+        } else {
+            c.client_path = Some(path);
+        }
     }
     fn game_index(&self, g: &GameDef) -> Option<clients::GameIndex> {
         self.index.lock().unwrap().games.get(g.id).cloned()
@@ -145,8 +165,31 @@ struct Settings {
     version: String,
 }
 
-fn client_ok(g: &GameDef, path: Option<&str>) -> bool {
-    path.map(|p| Path::new(p).join(g.client_marker).is_file()).unwrap_or(false)
+fn lower_first(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_lowercase().chain(c).collect()).unwrap_or_default()
+}
+
+fn client_ok(g: &GameDef, branch: &str, path: Option<&str>) -> bool {
+    client_problem(g, branch, path).is_none()
+}
+
+/// Why a folder isn't the game folder for this branch, or None when it is.
+fn client_problem(g: &GameDef, branch: &str, path: Option<&str>) -> Option<String> {
+    let Some(p) = path.map(Path::new) else { return Some("No game folder chosen.".into()) };
+    if !p.join(g.client_marker).is_file() {
+        return Some(format!("{} wasn't found in that folder.", g.client_marker));
+    }
+    let b = g.branch_def(branch)?;
+    if !b.client_data.is_empty() && !p.join(b.client_data).is_dir() {
+        // Name the client this folder does have, when another branch's matches.
+        let other = g.branches.iter().find(|o| !o.client_data.is_empty() && p.join(o.client_data).is_dir());
+        return Some(match other {
+            Some(o) => format!("That's the game folder for the {} branch ({}). The {} branch needs {}.", o.label, lower_first(o.note), b.label, lower_first(b.client_hint)),
+            None => format!("{} wasn't found in that folder.", b.client_data),
+        });
+    }
+    None
 }
 
 fn build_current(st: &AppState, g: &GameDef, dir: &Path, branch: &str, path_env: &str) -> bool {
@@ -154,7 +197,9 @@ fn build_current(st: &AppState, g: &GameDef, dir: &Path, branch: &str, path_env:
     let cfg = st.config.lock().unwrap();
     let Some(c) = cfg.games.get(g.id) else { return false };
     // Settings from before 0.1.15 may list several branches; only a lone entry is trustworthy.
-    let built = (c.built.len() == 1).then(|| c.built.get(branch).cloned()).flatten();
+    // Settings from before 0.1.15 may list several branches; only a lone entry is
+    // trustworthy, unless each branch has its own checkout.
+    let built = if g.branch_folders { c.built.get(branch).cloned() } else { (c.built.len() == 1).then(|| c.built.get(branch).cloned()).flatten() };
     drop(cfg);
     head.is_some() && head == built && dir.join(g.build_marker).exists()
 }
@@ -165,7 +210,9 @@ fn status_of(st: &AppState, g: &'static GameDef, path_env: &str) -> GameStatus {
     let repo_status = git::status(&dir, &branch, path_env);
     let needs_build = repo_status.installed && !build_current(st, g, &dir, &branch, path_env);
     let installed = repo_status.installed;
-    let client_path = st.config.lock().unwrap().games.get(g.id).and_then(|c| c.client_path.clone());
+    let client_path = st.client_path(g);
+    let bdef = g.branch_def(&branch);
+    let client_is_ok = client_ok(g, &branch, client_path.as_deref());
     // Every lock is taken here, one statement each. Inside the struct below a lock would
     // stay held until the whole struct is built, so a second one would wait forever.
     let inject = st.config.lock().unwrap().games.get(g.id).map(|c| c.inject.clone()).unwrap_or_default();
@@ -176,10 +223,11 @@ fn status_of(st: &AppState, g: &'static GameDef, path_env: &str) -> GameStatus {
     let gi = st.game_index(g);
     // "{version}" in the labels is the client version the server needs, from the index.
     let fill = |s: &str| s.replace("{version}", gi.as_ref().map(|i| i.current.as_str()).unwrap_or(""));
+    let client_update = gi.as_ref().map(|gi| clients::assess(gi, client_path.as_deref().filter(|_| client_is_ok).map(Path::new)));
     GameStatus {
         id: g.id,
         title: g.title,
-        subtitle: fill(g.subtitle),
+        subtitle: fill(bdef.map(|b| b.subtitle).filter(|s| !s.is_empty()).unwrap_or(g.subtitle)),
         repo: g.repo,
         branches: g.branches.to_vec(),
         path: dir.display().to_string(),
@@ -196,12 +244,10 @@ fn status_of(st: &AppState, g: &'static GameDef, path_env: &str) -> GameStatus {
         running: installed && procs::game_running(g.process_name, client_path.as_deref()),
         busy,
         preloading,
-        client_ok: client_ok(g, client_path.as_deref()),
-        client_update: gi.as_ref().map(|gi| {
-            clients::assess(gi, client_path.as_deref().filter(|c| client_ok(g, Some(c))).map(Path::new))
-        }),
+        client_ok: client_is_ok,
+        client_update,
         client_path,
-        client_hint: fill(g.client_hint),
+        client_hint: fill(bdef.map(|b| b.client_hint).filter(|s| !s.is_empty()).unwrap_or(g.client_hint)),
         client_marker: g.client_marker,
         inject,
         xxmi: if g.id == "kaysanrooms" { inject::xxmi_zzmi() } else { None },
@@ -359,9 +405,19 @@ fn step_install(ctx: &Ctx, g: &GameDef) -> Result<(), String> {
     }
     std::fs::create_dir_all(dir.parent().unwrap()).map_err(|e| e.to_string())?;
     let branch = ctx.st.branch(g);
-    ctx.phase("download", &format!("Downloading {} ({branch})", g.title));
+    let label = g.branch_def(&branch).map(|b| b.label).unwrap_or(&branch);
+    ctx.phase("download", &format!("Downloading {} ({label})", g.title));
     let d = dir.display().to_string();
-    ctx.git(None, &["clone", "--progress", "--branch", &branch, g.repo, &d])?;
+    // Another branch's checkout already holds most of the history: borrow it so only
+    // what's new is downloaded, then copy it in (--dissociate) so each stays independent.
+    let sibling = g.folders().into_iter().map(|f| ctx.st.install_root().join(f)).find(|p| *p != dir && git::is_repo(p));
+    match sibling {
+        Some(s) => {
+            let s = s.display().to_string();
+            ctx.git(None, &["clone", "--progress", "--reference-if-able", &s, "--dissociate", "--branch", &branch, g.repo, &d])?;
+        }
+        None => ctx.git(None, &["clone", "--progress", "--branch", &branch, g.repo, &d])?,
+    }
     ctx.st.checked.lock().unwrap().insert(g.id.into(), now_ms());
     Ok(())
 }
@@ -462,8 +518,9 @@ fn step_build(ctx: &Ctx, g: &GameDef) -> Result<(), String> {
         args.push(zig.display().to_string());
     }
     if g.build_takes_client {
-        let client = ctx.st.config.lock().unwrap().games.get(g.id).and_then(|c| c.client_path.clone());
-        if let Some(c) = client.filter(|c| client_ok(g, Some(c))) {
+        let client = ctx.st.client_path(g);
+        let branch = ctx.st.branch(g);
+        if let Some(c) = client.filter(|c| client_ok(g, &branch, Some(c))) {
             args.push("-ClientPath".into());
             args.push(c);
         }
@@ -479,7 +536,9 @@ fn step_build(ctx: &Ctx, g: &GameDef) -> Result<(), String> {
         // switching branches always rebuilds (main's build replaces Audio's, and so on).
         let mut cfg = ctx.st.config.lock().unwrap();
         let built = &mut cfg.game(g.id).built;
-        built.clear();
+        if !g.branch_folders {
+            built.clear();
+        }
         built.insert(branch, head);
         drop(cfg);
         ctx.st.save()?;
@@ -528,9 +587,10 @@ fn step_clear_ports(ctx: &Ctx, g: &GameDef) -> Result<(), String> {
 fn step_play(ctx: &Ctx, g: &'static GameDef, switch_revision: bool) -> Result<Outcome, String> {
     ensure_closed(ctx, g)?;
     let dir = ctx.st.checkout(g);
-    let client = ctx.st.config.lock().unwrap().games.get(g.id).and_then(|c| c.client_path.clone());
+    let client = ctx.st.client_path(g);
+    let branch = ctx.st.branch(g);
     let client = client
-        .filter(|c| client_ok(g, Some(c)))
+        .filter(|c| client_ok(g, &branch, Some(c)))
         .ok_or_else(|| format!("Choose your game folder first ({}).", g.client_marker))?;
     ctx.phase("launch", "Clearing the server ports");
     step_clear_ports(ctx, g)?;
@@ -716,6 +776,14 @@ fn run_action(ctx: &Ctx, g: &'static GameDef, action: &str, opts: &StartOpts) ->
                 return Err("Files in the server folder were changed locally. Use Repair first.".into());
             }
             let label = g.branches.iter().find(|b| b.name == target).map(|b| b.label).unwrap_or("");
+            if g.branch_folders {
+                // Each branch has its own folder: just show the other one. Nothing is
+                // checked out or rebuilt, and the other branch's servers stay as they are.
+                ctx.st.config.lock().unwrap().game(g.id).branch = Some(target.clone());
+                ctx.st.save()?;
+                let ready = git::is_repo(&ctx.st.checkout(g));
+                return Ok(Outcome::Done(if ready { format!("Switched to {label}.") } else { format!("Switched to {label}. Install downloads it into its own folder.") }));
+            }
             ctx.phase("check", &format!("Switching to the {label} branch"));
             let _ = step_stop(ctx, g);
             ctx.git(Some(&dir), &["fetch", "--progress", "origin", &target])?;
@@ -906,7 +974,8 @@ fn step_client_preload(ctx: &Ctx, g: &GameDef) -> Result<Outcome, String> {
     ctx.phase("check", "Checking the next client version");
     ctx.st.refresh_index();
     let gi = ctx.st.game_index(g).ok_or("There are no client updates listed for this game.")?;
-    let client = ctx.st.client_path(g).filter(|c| client_ok(g, Some(c))).ok_or("Choose your game folder first.")?;
+    let branch = ctx.st.branch(g);
+    let client = ctx.st.client_path(g).filter(|c| client_ok(g, &branch, Some(c))).ok_or("Choose your game folder first.")?;
     let client = PathBuf::from(client);
     let have = clients::installed_version(&gi, &client)
         .ok_or_else(|| format!("Couldn't read the client version ({} is missing).", gi.version_file))?;
@@ -929,7 +998,8 @@ fn step_client_update(ctx: &Ctx, g: &GameDef) -> Result<Outcome, String> {
     ctx.phase("check", "Checking the game client");
     ctx.st.refresh_index();
     let gi = ctx.st.game_index(g).ok_or("There are no client updates listed for this game.")?;
-    let client = ctx.st.client_path(g).filter(|c| client_ok(g, Some(c))).ok_or("Choose your game folder first.")?;
+    let branch = ctx.st.branch(g);
+    let client = ctx.st.client_path(g).filter(|c| client_ok(g, &branch, Some(c))).ok_or("Choose your game folder first.")?;
     let client = PathBuf::from(client);
     let have = clients::installed_version(&gi, &client)
         .ok_or_else(|| format!("Couldn't read the client version ({} is missing).", gi.version_file))?;
@@ -1095,7 +1165,7 @@ fn step_client_full(ctx: &Ctx, g: &GameDef, dest: Option<&str>) -> Result<Outcom
     }
     let _ = std::fs::remove_file(&zip);
     ctx.log(&format!("Removed {}", zip.display()));
-    ctx.st.config.lock().unwrap().game(g.id).client_path = Some(game.display().to_string());
+    ctx.st.set_client_path(g, game.display().to_string());
     ctx.st.save()?;
     Ok(Outcome::Done(format!("Game client {} is ready in {}.", full.version, game.display())))
 }
@@ -1181,11 +1251,13 @@ fn cancel_task(st: State<'_, Shared>, key: String) {
 fn set_client(st: State<'_, Shared>, game: String, path: String) -> Result<(), String> {
     let g = games::find(&game)?;
     let p = PathBuf::from(path.trim().trim_matches('"'));
-    if !p.join(g.client_marker).is_file() {
+    let branch = st.branch(g);
+    if let Some(why) = client_problem(g, &branch, p.to_str()) {
         let v = st.game_index(g).map(|i| i.current).unwrap_or_default();
-        return Err(format!("{} wasn't found in that folder. {}.", g.client_marker, g.client_hint.replace("{version}", &v)));
+        let hint = g.branch_def(&branch).map(|b| b.client_hint).filter(|s| !s.is_empty()).unwrap_or(g.client_hint);
+        return Err(if why.starts_with("That's the") { why } else { format!("{why} {}.", hint.replace("{version}", &v)) });
     }
-    st.config.lock().unwrap().game(g.id).client_path = Some(p.display().to_string());
+    st.set_client_path(g, p.display().to_string());
     st.save()
 }
 
@@ -1224,7 +1296,8 @@ fn save_settings(st: State<'_, Shared>, auto_update: bool, auto_set_aside: bool)
 #[tauri::command]
 fn choose_install_root(st: State<'_, Shared>, path: Option<String>) -> Result<(), String> {
     let root = path.map(PathBuf::from).unwrap_or_else(|| st.default_root.clone());
-    if games::GAMES.iter().any(|g| git::is_repo(&st.checkout(g))) {
+    let root_now = st.install_root();
+    if games::GAMES.iter().any(|g| g.folders().iter().any(|f| git::is_repo(&root_now.join(f)))) {
         return Err("Servers are already installed. Use Move in Settings to change the folder.".into());
     }
     std::fs::create_dir_all(&root).map_err(|e| format!("Can't use that folder: {e}"))?;
@@ -1255,9 +1328,11 @@ fn move_install_root(app: AppHandle, path: String) -> Result<(), String> {
         return Err("Pick a folder that isn't inside the current one (or the other way around).".into());
     }
     for g in games::GAMES {
-        let to = new_root.join(g.id);
-        if to.exists() && std::fs::read_dir(&to).map(|mut d| d.next().is_some()).unwrap_or(false) {
-            return Err(format!("{} already has a non-empty {} folder.", new_root.display(), g.id));
+        for f in g.folders() {
+            let to = new_root.join(&f);
+            if to.exists() && std::fs::read_dir(&to).map(|mut d| d.next().is_some()).unwrap_or(false) {
+                return Err(format!("{} already has a non-empty {f} folder.", new_root.display()));
+            }
         }
     }
     spawn_task(app, "move", "Moving server files", move |ctx| {
@@ -1266,14 +1341,15 @@ fn move_install_root(app: AppHandle, path: String) -> Result<(), String> {
         }
         std::fs::create_dir_all(&new_root).map_err(|e| format!("Can't use that folder: {e}"))?;
         for g in games::GAMES {
-            let from = old_root.join(g.id);
+            // Servers hold their executables open; stop them before moving.
+            let _ = step_stop(ctx, g);
+            for f in g.folders() {
+            let from = old_root.join(&f);
             if !from.exists() {
                 continue;
             }
-            // Servers hold their executables open; stop them before moving.
-            let _ = step_stop(ctx, g);
-            ctx.phase("move", &format!("Moving {}", g.title));
-            let to = new_root.join(g.id);
+            ctx.phase("move", &format!("Moving {}", if f == g.id { g.title.to_string() } else { format!("{} ({f})", g.title) }));
+            let to = new_root.join(&f);
             let mut cmd = procs::command("robocopy.exe", &ctx.path_env);
             cmd.arg(&from).arg(&to).args(["/E", "/MOVE", "/COPY:DAT", "/DCOPY:DAT", "/R:2", "/W:1", "/NP", "/NDL", "/NJH", "/NJS"]);
             let out = procs::stream(cmd, |l| ctx.log(l))?;
@@ -1283,6 +1359,7 @@ fn move_install_root(app: AppHandle, path: String) -> Result<(), String> {
             }
             if from.exists() {
                 let _ = std::fs::remove_dir_all(&from);
+            }
             }
         }
         {
@@ -1395,9 +1472,10 @@ fn artwork_folder(game: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn validate_client(game: String, path: String) -> Result<bool, String> {
+fn validate_client(st: State<'_, Shared>, game: String, path: String) -> Result<bool, String> {
     let g = games::find(&game)?;
-    Ok(client_ok(g, Some(path.trim().trim_matches('"'))))
+    let branch = st.branch(g);
+    Ok(client_ok(g, &branch, Some(path.trim().trim_matches('"'))))
 }
 
 static UPDATER: std::sync::LazyLock<selfupdate::Updater> = std::sync::LazyLock::new(selfupdate::Updater::new);
@@ -1570,5 +1648,52 @@ mod status_tests {
         });
         let got = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("reading the status hung");
         assert_eq!(got, [("azurepro", false, false), ("kaysanrooms", false, true)]);
+    }
+}
+
+#[cfg(test)]
+mod branch_folder_tests {
+    use super::*;
+
+    #[test]
+    fn azurepro_branches_get_their_own_folders() {
+        let az = games::find("azurepro").unwrap();
+        assert_eq!(az.folder("main"), "azurepro");
+        assert_eq!(az.folder("client-1.1"), "azurepro-client-1.1");
+        assert_eq!(az.folders(), vec!["azurepro".to_string(), "azurepro-client-1.1".to_string()]);
+        // kaysanrooms still switches one checkout.
+        let kr = games::find("kaysanrooms").unwrap();
+        assert_eq!(kr.folder("kaysanroomswithparse"), "kaysanrooms");
+        assert_eq!(kr.folders(), vec!["kaysanrooms".to_string()]);
+    }
+
+    #[test]
+    fn each_branch_only_takes_its_own_client() {
+        let az = games::find("azurepro").unwrap();
+        let dir = std::env::temp_dir().join(format!("branch-client-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let client = |name: &str, data: &str| {
+            let d = dir.join(name);
+            std::fs::create_dir_all(d.join(data)).unwrap();
+            std::fs::write(d.join("GameAssembly.dll"), b"").unwrap();
+            d.display().to_string()
+        };
+        let (jp, beta) = (client("jp", "AzurPromiliaJP_Data"), client("beta", "AzurPromilia_Data"));
+        assert!(client_ok(az, "main", Some(&jp)));
+        assert!(client_ok(az, "client-1.1", Some(&beta)));
+        assert!(!client_ok(az, "main", Some(&beta)));
+        assert!(!client_ok(az, "client-1.1", Some(&jp)));
+        let why = client_problem(az, "client-1.1", Some(&jp)).unwrap();
+        assert!(why.contains("JP 1.0.2") && why.contains("1.1 branch"), "{why}");
+        let empty = dir.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert!(client_problem(az, "main", empty.to_str()).unwrap().contains("GameAssembly.dll"));
+        // kaysanrooms only checks its exe, on either branch.
+        let kr = games::find("kaysanrooms").unwrap();
+        let zzz = dir.join("zzz");
+        std::fs::create_dir_all(&zzz).unwrap();
+        std::fs::write(zzz.join("ZenlessZoneZeroBeta.exe"), b"").unwrap();
+        assert!(client_ok(kr, "kaysanroomswithparse", zzz.to_str()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

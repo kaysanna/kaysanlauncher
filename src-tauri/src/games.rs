@@ -12,6 +12,13 @@ pub struct Branch {
     pub name: &'static str,
     pub label: &'static str,
     pub note: &'static str,
+    /// Subtitle under the title on this branch; empty uses the game's.
+    pub subtitle: &'static str,
+    /// What to pick as the game folder on this branch; empty uses the game's.
+    pub client_hint: &'static str,
+    /// Folder that only this branch's client has (on top of `client_marker`), so a
+    /// folder of another client version is turned down; empty checks nothing more.
+    pub client_data: &'static str,
 }
 
 pub struct GameDef {
@@ -20,6 +27,9 @@ pub struct GameDef {
     pub subtitle: &'static str,
     pub repo: &'static str,
     pub branches: &'static [Branch],
+    /// Each branch is its own checkout with its own game folder, saves and build,
+    /// instead of one checkout switched between branches.
+    pub branch_folders: bool,
     /// File that must exist in the user's game client folder.
     pub client_marker: &'static str,
     pub client_hint: &'static str,
@@ -58,7 +68,25 @@ pub const GAMES: &[GameDef] = &[
         title: "Azurepro",
         subtitle: "Azur Promilia · official JP client 1.0.2",
         repo: "https://gitlab.com/na-group9403544/azurepro.git",
-        branches: &[Branch { name: "main", label: "Main", note: "Stable server and English patch" }],
+        branches: &[
+            Branch {
+                name: "main",
+                label: "Main",
+                note: "Official JP 1.0.2 client",
+                subtitle: "Azur Promilia · official JP client 1.0.2",
+                client_hint: "The official JP 1.0.2 game folder that contains GameAssembly.dll and AzurPromiliaJP_Data",
+                client_data: "AzurPromiliaJP_Data",
+            },
+            Branch {
+                name: "client-1.1",
+                label: "1.1",
+                note: "1.1 beta client",
+                subtitle: "Azur Promilia · 1.1 beta client",
+                client_hint: "The 1.1 beta game folder that contains GameAssembly.dll and AzurPromilia_Data",
+                client_data: "AzurPromilia_Data",
+            },
+        ],
+        branch_folders: true,
         client_marker: "GameAssembly.dll",
         client_hint: "The official JP game folder that contains GameAssembly.dll",
         process_name: "Azurepro.exe",
@@ -84,9 +112,10 @@ pub const GAMES: &[GameDef] = &[
         subtitle: "CNBetaWin {version} client",
         repo: "https://gitlab.com/na-group9403544/kaysanrooms.git",
         branches: &[
-            Branch { name: "main", label: "Main", note: "Voice-pack downloads off" },
-            Branch { name: "kaysanroomswithparse", label: "Audio", note: "Voice packs and combat parser" },
+            Branch { name: "main", label: "Main", note: "Voice-pack downloads off", subtitle: "", client_hint: "", client_data: "" },
+            Branch { name: "kaysanroomswithparse", label: "Audio", note: "Voice packs and combat parser", subtitle: "", client_hint: "", client_data: "" },
         ],
+        branch_folders: false,
         client_marker: "ZenlessZoneZeroBeta.exe",
         client_hint: "The CNBetaWin{version} folder that contains ZenlessZoneZeroBeta.exe",
         process_name: "ZenlessZoneZeroBeta.exe",
@@ -120,5 +149,25 @@ impl GameDef {
     }
     pub fn has_branch(&self, name: &str) -> bool {
         self.branches.iter().any(|b| b.name == name)
+    }
+    pub fn branch_def(&self, name: &str) -> Option<&'static Branch> {
+        self.branches.iter().find(|b| b.name == name)
+    }
+    /// Folder name of a branch's checkout under the server folder. The first branch keeps
+    /// the plain game id, so installs from before branch folders stay where they are.
+    pub fn folder(&self, branch: &str) -> String {
+        if self.branch_folders && branch != self.default_branch() {
+            format!("{}-{}", self.id, branch)
+        } else {
+            self.id.to_string()
+        }
+    }
+    /// Every checkout folder this game can have.
+    pub fn folders(&self) -> Vec<String> {
+        if self.branch_folders {
+            self.branches.iter().map(|b| self.folder(b.name)).collect()
+        } else {
+            vec![self.id.to_string()]
+        }
     }
 }

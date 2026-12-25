@@ -16,7 +16,7 @@ export const mockOverview: Overview = {
   games: [
     {
       id: 'azurepro', title: 'Azurepro', subtitle: 'Azur Promilia · official JP client 1.0.2',
-      repo: '', branches: [{ name: 'main', label: 'Main', note: '' }], path: '', branch: 'main',
+      repo: '', branches: [{ name: 'main', label: 'Main', note: 'Official JP 1.0.2 client' }, { name: 'client-1.1', label: '1.1', note: '1.1 beta client' }], path: '', branch: 'main',
       repo_status: { installed: true, branch: 'main', head: '2552702', head_subject: 'Read the Kibo Innate from gene pos 1 in the build row', head_date: new Date(Date.now() - 3 * 3600e3).toISOString(), behind: 2, ahead: 0, dirty: false },
       changes: [
         { hash: "a1", subject: "Show Kibo genes in the party editor", date: new Date(Date.now()-40*60e3).toISOString(), incoming: true },
@@ -147,4 +147,13 @@ export function mockUpdateStatus() {
   return scene && scene !== 'launcher-update'
     ? { phase: 'idle', text: '', version: null, progress: 0 }
     : { phase: 'ready', text: 'Update downloaded — Restart now to apply', version: 'v0.2.0', progress: 1 };
+}
+// Azurepro on its 1.1 branch: its own server folder, not downloaded yet, and no 1.1 game folder chosen.
+if (scene === 'az-1.1') {
+  const az = mockOverview.games.find((g) => g.id === 'azurepro')!;
+  Object.assign(az, {
+    branch: 'client-1.1', subtitle: 'Azur Promilia · 1.1 beta client', client_path: null, client_ok: false,
+    client_hint: 'The 1.1 beta game folder that contains GameAssembly.dll and AzurPromilia_Data',
+    repo_status: { ...az.repo_status, installed: false, branch: 'client-1.1' }, changes: [], needs_build: false,
+  });
 }

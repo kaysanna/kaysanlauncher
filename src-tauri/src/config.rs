@@ -10,7 +10,11 @@ fn yes() -> bool {
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct GameCfg {
+    /// Game folder (for games with branch folders: the first branch's).
     pub client_path: Option<String>,
+    /// Game folders of the other branches, for games whose branches use different clients.
+    #[serde(default)]
+    pub branch_clients: HashMap<String, String>,
     pub branch: Option<String>,
     /// Branch name -> commit that was last built successfully.
     #[serde(default)]
