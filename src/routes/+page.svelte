@@ -203,8 +203,17 @@
     try { localStorage.setItem(key, value); } catch {}
   }
 
+  // Refreshes can overlap (a quick action finishes while the one started with it is still
+  // reading). Only the newest result is shown, so an older read can't put back stale state.
+  let refreshSeq = 0;
   async function refresh() {
-    try { ov = await api.overview(); } catch (e) { toast('error', String(e)); }
+    const seq = ++refreshSeq;
+    try {
+      const next = await api.overview();
+      if (seq === refreshSeq) ov = next;
+    } catch (e) {
+      if (seq === refreshSeq) toast('error', String(e));
+    }
   }
   async function refreshPrereqs() {
     try { prereqs = await api.prereqs(); } catch (e) { toast('error', String(e)); }

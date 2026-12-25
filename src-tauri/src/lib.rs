@@ -771,11 +771,10 @@ fn run_action(ctx: &Ctx, g: &'static GameDef, action: &str, opts: &StartOpts) ->
             }
             ensure_closed(ctx, g)?;
             let dir = ctx.st.checkout(g);
-            let s = git::status(&dir, &target, &ctx.path_env);
-            if s.dirty {
+            let label = g.branches.iter().find(|b| b.name == target).map(|b| b.label).unwrap_or("");
+            if !g.branch_folders && git::status(&dir, &target, &ctx.path_env).dirty {
                 return Err("Files in the server folder were changed locally. Use Repair first.".into());
             }
-            let label = g.branches.iter().find(|b| b.name == target).map(|b| b.label).unwrap_or("");
             if g.branch_folders {
                 // Each branch has its own folder: just show the other one. Nothing is
                 // checked out or rebuilt, and the other branch's servers stay as they are.
@@ -1194,7 +1193,12 @@ async fn overview(st: State<'_, Shared>) -> Result<serde_json::Value, String> {
             auto_update: cfg.auto_update,
             auto_set_aside: cfg.auto_set_aside,
             // Existing installs count as chosen, so upgrades skip the first-startup step.
-            root_chosen: cfg.root_chosen || games.iter().any(|g| g.repo_status.installed),
+            // Any branch's copy counts, not only the selected one (a branch that isn't
+            // downloaded yet must not bring back the first-startup screen).
+            root_chosen: cfg.root_chosen || games.iter().any(|g| g.repo_status.installed) || {
+                let root = st.install_root();
+                games::GAMES.iter().any(|g| g.folders().iter().any(|f| git::is_repo(&root.join(f))))
+            },
             version: env!("CARGO_PKG_VERSION").into(),
         };
         serde_json::json!({ "games": games, "settings": settings, "setupBusy": st.busy.lock().unwrap().get("setup").cloned() })
