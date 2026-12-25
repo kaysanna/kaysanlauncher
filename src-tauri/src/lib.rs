@@ -190,7 +190,7 @@ fn status_of(st: &AppState, g: &'static GameDef, path_env: &str) -> GameStatus {
         needs_build,
         build_secs,
         last_checked,
-        // Only the copy in the chosen game folder counts: the official game (same exe
+        // Only the copy in the chosen game folder counts: the same game (same exe
         // name, other folder) can stay open. And only once this server is installed;
         // before that it would wrongly show "Playing".
         running: installed && procs::game_running(g.process_name, client_path.as_deref()),

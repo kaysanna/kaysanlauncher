@@ -61,7 +61,7 @@ pub const GAMES: &[GameDef] = &[
         branches: &[Branch { name: "main", label: "Main", note: "Stable server and English patch" }],
         client_marker: "GameAssembly.dll",
         client_hint: "The official JP game folder that contains GameAssembly.dll",
-        process_name: "AzurPromiliaJP.exe",
+        process_name: "Azurepro.exe",
         build_script: r"server\scripts\build.ps1",
         play_script: r"server\scripts\play.ps1",
         stop_script: r"server\scripts\stop-servers.ps1",
