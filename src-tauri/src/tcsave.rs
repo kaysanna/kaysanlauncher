@@ -7,7 +7,7 @@
 //! Restoring puts the newest `.beforetcswap…` file back as the live save; the TC save
 //! that was in use is kept as `….aftertcswap<time>` so nothing played on it is lost.
 
-use crate::games::GameDef;
+use crate::games::{GameDef, TcSave};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -71,18 +71,18 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// An unmodified earlier TC standard save (nothing of the player's is in it).
-fn is_previous_tc(g: &GameDef, bytes: &[u8]) -> bool {
+fn is_previous_tc(tc: TcSave, bytes: &[u8]) -> bool {
     let h = hex(&sha(bytes));
-    g.tc_previous.iter().any(|p| p.eq_ignore_ascii_case(&h))
+    tc.previous.iter().any(|p| p.eq_ignore_ascii_case(&h))
 }
 
-pub fn status(g: &GameDef, checkout: &Path) -> SaveStatus {
+pub fn status(g: &GameDef, tc: TcSave, checkout: &Path) -> SaveStatus {
     let save = checkout.join(g.save_file);
     let current = std::fs::read(&save).ok();
     SaveStatus {
         exists: current.is_some(),
-        tc_outdated: current.as_deref().map(|c| is_previous_tc(g, c)).unwrap_or(false),
-        tc_active: current.map(|c| sha(&c) == sha(g.tc_save)).unwrap_or(false),
+        tc_outdated: current.as_deref().map(|c| is_previous_tc(tc, c)).unwrap_or(false),
+        tc_active: current.map(|c| sha(&c) == sha(tc.bytes)).unwrap_or(false),
         latest_backup: backups(&save)
             .last()
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())),
@@ -98,16 +98,16 @@ pub enum Applied {
 }
 
 /// Replace the live save with the TC save.
-pub fn apply(g: &GameDef, checkout: &Path) -> Result<Applied, String> {
+pub fn apply(g: &GameDef, tc: TcSave, checkout: &Path) -> Result<Applied, String> {
     let save = checkout.join(g.save_file);
     let current = std::fs::read(&save)
         .map_err(|_| "There's no save yet. Launch the game and log in once, then close it and try again.".to_string())?;
-    if sha(&current) == sha(g.tc_save) {
+    if sha(&current) == sha(tc.bytes) {
         return Err("The TC standard save is already in use.".into());
     }
-    if is_previous_tc(g, &current) {
+    if is_previous_tc(tc, &current) {
         let tmp = save.with_extension("bin.tcswap-tmp");
-        std::fs::write(&tmp, g.tc_save).and_then(|_| std::fs::rename(&tmp, &save)).map_err(|e| {
+        std::fs::write(&tmp, tc.bytes).and_then(|_| std::fs::rename(&tmp, &save)).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             format!("Couldn't update the TC save ({e}). The save in use wasn't changed.")
         })?;
@@ -116,7 +116,7 @@ pub fn apply(g: &GameDef, checkout: &Path) -> Result<Applied, String> {
     let kept = PathBuf::from(format!("{}{BEFORE}{}", save.display(), stamp()));
     std::fs::rename(&save, &kept).map_err(|e| format!("Couldn't set your save aside: {e}"))?;
     let tmp = save.with_extension("bin.tcswap-tmp");
-    let write = std::fs::write(&tmp, g.tc_save).and_then(|_| std::fs::rename(&tmp, &save));
+    let write = std::fs::write(&tmp, tc.bytes).and_then(|_| std::fs::rename(&tmp, &save));
     if let Err(e) = write {
         // Put the player's save back exactly as it was.
         let _ = std::fs::remove_file(&tmp);
@@ -157,25 +157,25 @@ mod tests {
         std::fs::create_dir_all(save.parent().unwrap()).unwrap();
 
         // No save yet: refused.
-        assert!(apply(g, &root).is_err());
+        assert!(apply(g, g.tc, &root).is_err());
 
         std::fs::write(&save, b"my own progress").unwrap();
-        assert!(!status(g, &root).tc_active);
+        assert!(!status(g, g.tc, &root).tc_active);
 
-        let Applied::Kept(kept) = apply(g, &root).unwrap() else { panic!("own save must be set aside") };
+        let Applied::Kept(kept) = apply(g, g.tc, &root).unwrap() else { panic!("own save must be set aside") };
         assert!(kept.starts_with("USD_666.bin.beforetcswap"), "{kept}");
-        assert_eq!(std::fs::read(&save).unwrap(), g.tc_save);
+        assert_eq!(std::fs::read(&save).unwrap(), g.tc.bytes);
         assert_eq!(std::fs::read(save.parent().unwrap().join(&kept)).unwrap(), b"my own progress");
-        let st = status(g, &root);
+        let st = status(g, g.tc, &root);
         assert!(st.tc_active && st.latest_backup.as_deref() == Some(kept.as_str()));
         // Applying twice is refused.
-        assert!(apply(g, &root).is_err());
+        assert!(apply(g, g.tc, &root).is_err());
 
         let kept_tc = restore(g, &root).unwrap();
         assert!(kept_tc.starts_with("USD_666.bin.aftertcswap"), "{kept_tc}");
         assert_eq!(std::fs::read(&save).unwrap(), b"my own progress");
-        assert_eq!(std::fs::read(save.parent().unwrap().join(&kept_tc)).unwrap(), g.tc_save);
-        assert!(status(g, &root).latest_backup.is_none());
+        assert_eq!(std::fs::read(save.parent().unwrap().join(&kept_tc)).unwrap(), g.tc.bytes);
+        assert!(status(g, g.tc, &root).latest_backup.is_none());
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -186,8 +186,8 @@ mod tests {
     #[test]
     fn an_older_tc_save_is_upgraded_in_place() {
         let g = game();
-        assert!(is_previous_tc(g, PREVIOUS_TC), "the shipped fingerprint matches the 0.1.10 TC save");
-        assert!(!is_previous_tc(g, g.tc_save) && !is_previous_tc(g, b"my own progress"));
+        assert!(is_previous_tc(g.tc, PREVIOUS_TC), "the shipped fingerprint matches the 0.1.10 TC save");
+        assert!(!is_previous_tc(g.tc, g.tc.bytes) && !is_previous_tc(g.tc, b"my own progress"));
 
         let root = std::env::temp_dir().join(format!("tcsave-upgrade-{}", std::process::id()));
         let save = root.join(g.save_file);
@@ -196,18 +196,50 @@ mod tests {
         std::fs::write(&save, b"my own progress").unwrap();
         std::fs::write(save.parent().unwrap().join("USD_666.bin.beforetcswap20261128-221503"), b"my own progress").unwrap();
         std::fs::write(&save, PREVIOUS_TC).unwrap();
-        let st = status(g, &root);
+        let st = status(g, g.tc, &root);
         assert!(st.tc_outdated && !st.tc_active);
 
         // Using the TC save again replaces it in place; no new backup appears.
-        assert!(matches!(apply(g, &root).unwrap(), Applied::Upgraded));
-        assert_eq!(std::fs::read(&save).unwrap(), g.tc_save);
-        let st = status(g, &root);
+        assert!(matches!(apply(g, g.tc, &root).unwrap(), Applied::Upgraded));
+        assert_eq!(std::fs::read(&save).unwrap(), g.tc.bytes);
+        let st = status(g, g.tc, &root);
         assert!(st.tc_active && !st.tc_outdated);
         assert_eq!(st.latest_backup.as_deref(), Some("USD_666.bin.beforetcswap20261128-221503"));
 
         // Swapping back returns the player's own save, not the old TC save.
         restore(g, &root).unwrap();
+        assert_eq!(std::fs::read(&save).unwrap(), b"my own progress");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn azurepro_1_1_has_its_own_tc_save() {
+        let az = crate::games::find("azurepro").unwrap();
+        let (main, beta) = (az.tc_for("main"), az.tc_for("client-1.1"));
+        assert_eq!(sha(main.bytes), sha(az.tc.bytes));
+        assert_ne!(sha(main.bytes), sha(beta.bytes));
+        for tc in [main, beta] {
+            assert_eq!(&tc.bytes[..8], b"AZUPSAVE");
+        }
+        let has = |b: &[u8], s: &[u8]| b.windows(s.len()).any(|w| w == s);
+        assert!(has(beta.bytes, b"DINGXIANG") && has(beta.bytes, b"KUI MO"));
+        assert!(!has(main.bytes, b"DINGXIANG"));
+
+        // Main's TC save used on 1.1 before it had its own counts as outdated there only.
+        let root = std::env::temp_dir().join(format!("tcsave-branch-{}", std::process::id()));
+        let save = root.join(az.save_file);
+        std::fs::create_dir_all(save.parent().unwrap()).unwrap();
+        std::fs::write(&save, main.bytes).unwrap();
+        assert!(status(az, main, &root).tc_active && !status(az, main, &root).tc_outdated);
+        assert!(status(az, beta, &root).tc_outdated && !status(az, beta, &root).tc_active);
+        assert!(matches!(apply(az, beta, &root).unwrap(), Applied::Upgraded));
+        assert_eq!(std::fs::read(&save).unwrap(), beta.bytes);
+
+        // A player's own 1.1 save is set aside and comes back.
+        std::fs::write(&save, b"my own progress").unwrap();
+        assert!(matches!(apply(az, beta, &root).unwrap(), Applied::Kept(_)));
+        assert_eq!(std::fs::read(&save).unwrap(), beta.bytes);
+        restore(az, &root).unwrap();
         assert_eq!(std::fs::read(&save).unwrap(), b"my own progress");
         let _ = std::fs::remove_dir_all(&root);
     }

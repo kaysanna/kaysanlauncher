@@ -212,6 +212,7 @@ fn status_of(st: &AppState, g: &'static GameDef, path_env: &str) -> GameStatus {
     let installed = repo_status.installed;
     let client_path = st.client_path(g);
     let bdef = g.branch_def(&branch);
+    let save = tcsave::status(g, g.tc_for(&branch), &dir);
     let client_is_ok = client_ok(g, &branch, client_path.as_deref());
     // Every lock is taken here, one statement each. Inside the struct below a lock would
     // stay held until the whole struct is built, so a second one would wait forever.
@@ -232,7 +233,7 @@ fn status_of(st: &AppState, g: &'static GameDef, path_env: &str) -> GameStatus {
         branches: g.branches.to_vec(),
         path: dir.display().to_string(),
         changes: git::recent(&dir, &branch, repo_status.behind, repo_status.ahead, path_env),
-        save: tcsave::status(g, &dir),
+        save,
         branch,
         repo_status,
         needs_build,
@@ -813,7 +814,7 @@ fn run_action(ctx: &Ctx, g: &'static GameDef, action: &str, opts: &StartOpts) ->
             }
             if action == "tc_apply" {
                 ctx.phase("save", "Swapping in the TC standard save");
-                match tcsave::apply(g, &dir)? {
+                match tcsave::apply(g, g.tc_for(&ctx.st.branch(g)), &dir)? {
                     tcsave::Applied::Kept(kept) => {
                         ctx.log(&format!("Your save was kept as {kept}"));
                         Ok(Outcome::Done(format!("TC standard save in use. Your save was kept as {kept}.")))

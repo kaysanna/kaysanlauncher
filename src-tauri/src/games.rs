@@ -19,6 +19,18 @@ pub struct Branch {
     /// Folder that only this branch's client has (on top of `client_marker`), so a
     /// folder of another client version is turned down; empty checks nothing more.
     pub client_data: &'static str,
+    /// This branch's own TC standard save; None uses the game's.
+    #[serde(skip)]
+    pub tc: Option<TcSave>,
+}
+
+/// A TC standard save shipped with the launcher.
+#[derive(Clone, Copy)]
+pub struct TcSave {
+    pub bytes: &'static [u8],
+    /// SHA-256 (hex) of earlier TC standard saves, so a player still on one gets it
+    /// upgraded in place rather than set aside as if it were their own save.
+    pub previous: &'static [&'static str],
 }
 
 pub struct GameDef {
@@ -56,10 +68,7 @@ pub struct GameDef {
     /// Ports the servers listen on (number, is UDP); cleared before launching.
     pub ports: &'static [(u16, bool)],
     /// The TC standard save shipped with the launcher, swapped in on request.
-    pub tc_save: &'static [u8],
-    /// SHA-256 (hex) of earlier TC standard saves, so a player still on one gets it
-    /// upgraded in place rather than set aside as if it were their own save.
-    pub tc_previous: &'static [&'static str],
+    pub tc: TcSave,
 }
 
 pub const GAMES: &[GameDef] = &[
@@ -76,6 +85,7 @@ pub const GAMES: &[GameDef] = &[
                 subtitle: "Azur Promilia · official JP client 1.0.2",
                 client_hint: "The official JP 1.0.2 game folder that contains GameAssembly.dll and AzurPromiliaJP_Data",
                 client_data: "AzurPromiliaJP_Data",
+                tc: None,
             },
             Branch {
                 name: "client-1.1",
@@ -84,6 +94,11 @@ pub const GAMES: &[GameDef] = &[
                 subtitle: "Azur Promilia · 1.1 beta client",
                 client_hint: "The 1.1 beta game folder that contains GameAssembly.dll and AzurPromilia_Data",
                 client_data: "AzurPromilia_Data",
+                tc: Some(TcSave {
+                    bytes: include_bytes!("../assets/tc/azurepro-1.1-active.bin"),
+                    // 0.1.28 and 0.1.29 offered Main's save here (no 1.1 characters).
+                    previous: &["44b021c4d9a6e59f679386e4525aaf3477025e8f4cfe6191ac5d434ce313f95c"],
+                }),
             },
         ],
         branch_folders: true,
@@ -103,8 +118,7 @@ pub const GAMES: &[GameDef] = &[
         save_file: r"server\saves\active.bin",
         // cdnsv and gamesv (server\scripts\play.ps1)
         ports: &[(20001, false), (20002, false)],
-        tc_save: include_bytes!("../assets/tc/azurepro-active.bin"),
-        tc_previous: &[],
+        tc: TcSave { bytes: include_bytes!("../assets/tc/azurepro-active.bin"), previous: &[] },
     },
     GameDef {
         id: "kaysanrooms",
@@ -112,8 +126,8 @@ pub const GAMES: &[GameDef] = &[
         subtitle: "CNBetaWin {version} client",
         repo: "https://gitlab.com/na-group9403544/kaysanrooms.git",
         branches: &[
-            Branch { name: "main", label: "Main", note: "Voice-pack downloads off", subtitle: "", client_hint: "", client_data: "" },
-            Branch { name: "kaysanroomswithparse", label: "Audio", note: "Voice packs and combat parser", subtitle: "", client_hint: "", client_data: "" },
+            Branch { name: "main", label: "Main", note: "Voice-pack downloads off", subtitle: "", client_hint: "", client_data: "", tc: None },
+            Branch { name: "kaysanroomswithparse", label: "Audio", note: "Voice packs and combat parser", subtitle: "", client_hint: "", client_data: "", tc: None },
         ],
         branch_folders: false,
         client_marker: "ZenlessZoneZeroBeta.exe",
@@ -130,12 +144,14 @@ pub const GAMES: &[GameDef] = &[
         save_file: r"runtime\Persistent\LocalStorage\USD_666.bin",
         // dispatch, SDK and asset mirror (TCP); game and control (UDP) - scripts\Start-Services.ps1
         ports: &[(12401, false), (20100, false), (18080, false), (20501, true), (15810, true)],
-        tc_save: include_bytes!("../assets/tc/kaysanrooms-USD_666.bin"),
-        // 0.1.4–0.1.10 (before Cecilia), then 0.1.11.
-        tc_previous: &[
-            "c131d9e6e5bbbdba0a2d753d544cfe7a65fb9f9c65be8a600abb4d88b1f1fa29",
-            "b531a66d2483b5a4b8f9c68554fdca72a383cbc21ab70359d9c1fd967f7a48a6",
-        ],
+        tc: TcSave {
+            bytes: include_bytes!("../assets/tc/kaysanrooms-USD_666.bin"),
+            // 0.1.4–0.1.10 (before Cecilia), then 0.1.11.
+            previous: &[
+                "c131d9e6e5bbbdba0a2d753d544cfe7a65fb9f9c65be8a600abb4d88b1f1fa29",
+                "b531a66d2483b5a4b8f9c68554fdca72a383cbc21ab70359d9c1fd967f7a48a6",
+            ],
+        },
     },
 ];
 
@@ -152,6 +168,10 @@ impl GameDef {
     }
     pub fn branch_def(&self, name: &str) -> Option<&'static Branch> {
         self.branches.iter().find(|b| b.name == name)
+    }
+    /// The TC standard save for a branch: its own, or else the game's.
+    pub fn tc_for(&self, branch: &str) -> TcSave {
+        self.branch_def(branch).and_then(|b| b.tc).unwrap_or(self.tc)
     }
     /// Folder name of a branch's checkout under the server folder. The first branch keeps
     /// the plain game id, so installs from before branch folders stay where they are.
