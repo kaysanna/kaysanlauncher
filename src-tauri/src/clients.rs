@@ -243,7 +243,8 @@ pub struct ClientUpdate {
     /// Version the server needs.
     pub required: String,
     /// "current", "patch" (a ziff chain exists), "full" (only the full client helps),
-    /// "newer" (client is ahead of the index) or "unknown" (no folder / no version file).
+    /// "newer" (client is ahead of the index), "unknown" (no folder / no version file) or
+    /// "slim" (a slim client that Play brings to the required version).
     pub state: &'static str,
     pub steps: Vec<String>,
     pub patch_bytes: u64,

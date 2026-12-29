@@ -69,6 +69,8 @@ pub struct GameDef {
     pub ports: &'static [(u16, bool)],
     /// The TC standard save shipped with the launcher, swapped in on request.
     pub tc: TcSave,
+    /// Has a slim client that reads from the production game (see `slim.rs`).
+    pub slim: bool,
 }
 
 pub const GAMES: &[GameDef] = &[
@@ -119,6 +121,7 @@ pub const GAMES: &[GameDef] = &[
         // cdnsv and gamesv (server\scripts\play.ps1)
         ports: &[(20001, false), (20002, false)],
         tc: TcSave { bytes: include_bytes!("../assets/tc/azurepro-active.bin"), previous: &[] },
+        slim: false,
     },
     GameDef {
         id: "kaysanrooms",
@@ -152,6 +155,7 @@ pub const GAMES: &[GameDef] = &[
                 "b531a66d2483b5a4b8f9c68554fdca72a383cbc21ab70359d9c1fd967f7a48a6",
             ],
         },
+        slim: true,
     },
 ];
 

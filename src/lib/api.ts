@@ -54,6 +54,23 @@ export interface GameStatus {
   preloading: boolean;
   inject: InjectDll[];
   xxmi: string | null;
+  slim: SlimStatus | null;
+}
+
+/** The slim game client (beta): reads what it shares with the production game from there. */
+export interface SlimStatus {
+  enabled: boolean;
+  production: string | null;
+  /** Why the production folder can't be used. */
+  production_problem: string | null;
+  /** The chosen game folder is a slim client. */
+  active: boolean;
+  /** Why a slim client can't be made right now. */
+  unavailable: string | null;
+  /** Where a new slim client goes unless the player picks another folder. */
+  suggested: string;
+  /** The full client used before slimming, while it's still on disk. */
+  full_client: string | null;
 }
 
 export interface InjectDll {
@@ -64,7 +81,7 @@ export interface InjectDll {
 export interface ClientUpdate {
   version: string | null;
   required: string;
-  state: 'current' | 'patch' | 'full' | 'newer' | 'unknown';
+  state: 'current' | 'patch' | 'full' | 'newer' | 'unknown' | 'slim';
   steps: string[];
   patch_bytes: number;
   full_version: string | null;
@@ -127,7 +144,7 @@ export interface Artwork {
   name: string;
 }
 
-export type Action = 'tc_apply' | 'tc_restore' | 'install' | 'check' | 'update' | 'build' | 'stop' | 'repair' | 'switch' | 'launch' | 'client_update' | 'client_full' | 'client_preload';
+export type Action = 'tc_apply' | 'tc_restore' | 'install' | 'check' | 'update' | 'build' | 'stop' | 'repair' | 'switch' | 'launch' | 'client_update' | 'client_full' | 'client_preload' | 'client_slim' | 'client_slim_repair' | 'client_remove_full';
 export type StartOpts = { switch_revision?: boolean; branch?: string; dest?: string };
 
 const realApi = {
@@ -138,6 +155,8 @@ const realApi = {
   cancelTask: (key: string) => invoke<void>('cancel_task', { key }),
   saveSettings: (autoUpdate: boolean, autoSetAside: boolean) => invoke<void>('save_settings', { autoUpdate, autoSetAside }),
   setInject: (game: string, dlls: InjectDll[]) => invoke<void>('set_inject', { game, dlls }),
+  setProduction: (game: string, path: string) => invoke<void>('set_production', { game, path }),
+  setSlim: (game: string, on: boolean) => invoke<void>('set_slim', { game, on }),
   chooseInstallRoot: (path: string | null) => invoke<void>('choose_install_root', { path }),
   moveInstallRoot: (path: string) => invoke<void>('move_install_root', { path }),
   prereqs: () => invoke<Prereq[]>('get_prereqs'),
@@ -162,6 +181,14 @@ const previewApi: typeof realApi = {
   setInject: async (game: string, dlls: InjectDll[]) => {
     const g = mockOverview.games.find((x) => x.id === game);
     if (g) g.inject = structuredClone(dlls);
+  },
+  setProduction: async (game: string, path: string) => {
+    const s = mockOverview.games.find((x) => x.id === game)?.slim;
+    if (s) Object.assign(s, { production: path, production_problem: null });
+  },
+  setSlim: async (game: string, on: boolean) => {
+    const s = mockOverview.games.find((x) => x.id === game)?.slim;
+    if (s) s.enabled = on;
   },
   chooseInstallRoot: async () => {},
   moveInstallRoot: async () => {},

@@ -40,6 +40,7 @@ npm run tauri build -- --no-bundle   # src-tauri/target/release/kaysanlauncher.e
 | `src-tauri/src/games.rs` | The two servers: repos, branches, scripts, client checks |
 | `src-tauri/src/lib.rs` | Install / update / build / launch tasks and Tauri commands |
 | `src-tauri/src/prereqs.rs` | Tool checks and one-click installs |
+| `src-tauri/src/slim.rs` | The slim game client (beta) |
 | `src/routes/+page.svelte` | The interface |
 | `src/lib/glass.ts`, `liquid-glass.css` | Liquid glass (from stormaref/LiquidGlassSkill, MIT) |
 | `src-tauri/src/selfupdate.rs` | Launcher self-update |
@@ -67,6 +68,12 @@ The launcher reads the client version from the game folder (`version_info` for k
 To let players download a version before the server moves to it, add its patch entry and set `preload` to that version. The launcher (0.1.21+) offers the download, keeps the client on `current`, and applies the downloaded patch once `current` changes.
 
 To add a version: add a patch entry (`from`, `to`, `url`, `size` in bytes, optional `sha256`), set `current`, and update `full` if there's a new full client. A full client packed as `.tar.zst` goes under `fullZst` instead, with the same fields (remove `full`): launchers before 0.1.20 can only extract zips, and they ignore that key.
+
+## Slim game client (beta)
+
+Off by default, under **Settings → Slim game client**, and only for kaysanrooms' Main branch. A slim client takes about 9 GiB instead of 75: it keeps what the production game lacks and reads the rest from the player's production install while the game runs. The switch stays disabled until a production game folder is chosen, and turning it on changes nothing on disk. **Slim my install** then makes a slim copy next to the current client, after a confirmation. The full client stays until the player deletes it with a separate button.
+
+The format belongs to the server: `slim.rs` runs `scripts\direct_client.py` from the checkout to make, update and repair slim folders, and Play runs the same tool first so a production update is picked up. A first install starts from the version in the checkout's `scripts\direct-release.json`; while that has no links, the launcher says the slim client isn't available yet. From there on a slim client uses the same `.ziff` patches from `clients.json` as a full one, including preloading, so a new version needs nothing extra. The tool reads the patch itself; Zift never runs on a slim folder.
 
 ## License
 

@@ -25,7 +25,7 @@ export const mockOverview: Overview = {
         { hash: "a4", subject: "Translate the remaining Settings labels", date: new Date(Date.now()-26*3600e3).toISOString(), incoming: false },
       ],
       save: { exists: true, tc_active: false, tc_outdated: false, latest_backup: null }, needs_build: false, build_secs: null, last_checked: Date.now() - 4 * 60e3, running: false, busy: null,
-      client_path: 'D:\\Games\\AZUPRO_JP', client_ok: true, client_hint: 'The official JP game folder that contains GameAssembly.dll', client_marker: 'GameAssembly.dll', client_update: null, preloading: false, inject: [], xxmi: null,
+      client_path: 'D:\\Games\\AZUPRO_JP', client_ok: true, client_hint: 'The official JP game folder that contains GameAssembly.dll', client_marker: 'GameAssembly.dll', client_update: null, preloading: false, inject: [], xxmi: null, slim: null,
     },
     {
       id: 'kaysanrooms', title: 'kaysanrooms', subtitle: 'CNBetaWin 3.5.3 client', repo: '',
@@ -39,6 +39,7 @@ export const mockOverview: Overview = {
       save: { exists: true, tc_active: false, tc_outdated: false, latest_backup: null }, needs_build: false, build_secs: null, last_checked: Date.now() - 60e3, running: false, busy: null,
       client_path: 'D:\\Games\\CNBetaWin3.4.5', client_ok: true, client_hint: 'The CNBetaWin3.5.3 folder that contains ZenlessZoneZeroBeta.exe', client_marker: 'ZenlessZoneZeroBeta.exe',
       client_update: { version: '3.5.2', required: '3.5.3', state: 'patch', steps: ['3.5.2 → 3.5.3'], patch_bytes: 1448593457, full_version: '3.5.3', full_bytes: 80531414106, downloaded: false, preload: null }, preloading: false, inject: [], xxmi: 'C:\\Users\\you\\AppData\\Roaming\\XXMI Launcher\\ZZMI\\d3d11.dll',
+      slim: { enabled: false, production: null, production_problem: null, active: false, unavailable: null, suggested: 'D:\\Games\\ZZZ slim client', full_client: null },
     },
   ],
 };
@@ -109,6 +110,24 @@ switch (scene) {
     });
     break;
   }
+  // The slim client (beta): the setting on, one being made, one in use, one with an update waiting, one whose production game is gone.
+  case 'slim-ready':
+  case 'slimming':
+  case 'slim':
+  case 'slim-update':
+  case 'slim-lost': {
+    const full = 'D:\\Games\\CNBetaWin3.5.3', made = scene !== 'slim-ready' && scene !== 'slimming';
+    Object.assign(zzz, {
+      branch: 'main', client_path: made ? zzz.slim!.suggested : full, client_update: { ...zzzReady, version: '3.5.3', required: '3.5.3', full_version: '3.5.3', full_bytes: 80531414106,
+        ...(scene === 'slim-update' ? { state: 'patch', version: '3.5.2', steps: ['3.5.2 → 3.5.3'], patch_bytes: 1449551462 } : {}) },
+      busy: scene === 'slimming' ? 'Making the slim client' : null,
+    });
+    Object.assign(zzz.slim!, {
+      enabled: true, active: made, production: 'C:\\Program Files\\ZenlessZoneZero Game', full_client: made ? full : null,
+      production_problem: scene === 'slim-lost' ? "The production game isn't in this folder any more. Choose it again." : null,
+    });
+    break;
+  }
   // Azurepro (official JP client, no client download in the launcher)
   case 'az-install':
     Object.assign(mockOverview.games[0], { repo_status: { ...notInstalled, branch: 'main' }, client_path: null, client_ok: false, changes: [] });
@@ -136,6 +155,12 @@ export function mockTaskEvents(fn: (e: any) => void) {
     setTimeout(() => fn({
       key: 'kaysanrooms:preload', action: 'client_preload', state: 'running', phase: 'client-download', progress: 42,
       message: 'Downloading the 3.5.2 → 3.5.3 update', detail: '0.57 / 1.35 GiB · 38.2 MB/s',
+    }), 500);
+  }
+  if (scene === 'slimming') {
+    setTimeout(() => fn({
+      key: 'kaysanrooms', action: 'client_slim', state: 'running', phase: 'client-slim-seed', progress: 37,
+      message: 'Reading your current client', detail: '3870 / 10423 files',
     }), 500);
   }
   return () => {};

@@ -7,6 +7,7 @@ mod inject;
 mod prereqs;
 mod procs;
 mod selfupdate;
+mod slim;
 mod tcsave;
 
 use config::Config;
@@ -105,6 +106,10 @@ impl AppState {
             c.client_path = Some(path);
         }
     }
+    fn slim_saved(&self, g: &GameDef) -> slim::Saved {
+        let cfg = self.config.lock().unwrap();
+        cfg.games.get(g.id).map(|c| slim::Saved { enabled: c.slim, production: c.production_path.clone(), full_client: c.full_client.clone() }).unwrap_or_default()
+    }
     fn game_index(&self, g: &GameDef) -> Option<clients::GameIndex> {
         self.index.lock().unwrap().games.get(g.id).cloned()
     }
@@ -153,6 +158,8 @@ struct GameStatus {
     inject: Vec<inject::InjectDll>,
     /// XXMI's ZZMI DLL when XXMI Launcher is installed (kaysanrooms only).
     xxmi: Option<String>,
+    /// The slim game client (beta); None for games without one.
+    slim: Option<slim::SlimStatus>,
 }
 
 #[derive(Serialize)]
@@ -224,7 +231,12 @@ fn status_of(st: &AppState, g: &'static GameDef, path_env: &str) -> GameStatus {
     let gi = st.game_index(g);
     // "{version}" in the labels is the client version the server needs, from the index.
     let fill = |s: &str| s.replace("{version}", gi.as_ref().map(|i| i.current.as_str()).unwrap_or(""));
-    let client_update = gi.as_ref().map(|gi| clients::assess(gi, client_path.as_deref().filter(|_| client_is_ok).map(Path::new)));
+    let client_dir = client_path.as_deref().filter(|_| client_is_ok).map(Path::new);
+    let slim = g.slim.then(|| slim::status(st.slim_saved(g), &dir, client_dir, &st.install_root()));
+    let client_update = gi.as_ref().map(|gi| match client_dir {
+        Some(c) if slim.as_ref().is_some_and(|s| s.active) => slim::assess(gi, &dir, c),
+        _ => clients::assess(gi, client_dir),
+    });
     GameStatus {
         id: g.id,
         title: g.title,
@@ -252,6 +264,7 @@ fn status_of(st: &AppState, g: &'static GameDef, path_env: &str) -> GameStatus {
         client_marker: g.client_marker,
         inject,
         xxmi: if g.id == "kaysanrooms" { inject::xxmi_zzmi() } else { None },
+        slim,
     }
 }
 
@@ -593,6 +606,17 @@ fn step_play(ctx: &Ctx, g: &'static GameDef, switch_revision: bool) -> Result<Ou
     let client = client
         .filter(|c| client_ok(g, &branch, Some(c)))
         .ok_or_else(|| format!("Choose your game folder first ({}).", g.client_marker))?;
+    if slim::is_slim(Path::new(&client)) {
+        // Notices an updated production game. When all is well this takes a second.
+        let c = Path::new(&client);
+        let version = |c: &Path| ctx.st.game_index(g).and_then(|gi| clients::installed_version(&gi, c));
+        let before = version(c);
+        slim_tool(ctx, g, c, &[])?;
+        if before.is_some() && version(c) != before {
+            // Something only the published release has was lost, so the tool went back to that.
+            slim_ready(ctx, g, c, None)?;
+        }
+    }
     ctx.phase("launch", "Clearing the server ports");
     step_clear_ports(ctx, g)?;
     ctx.phase("launch", "Starting the servers and the game");
@@ -833,6 +857,9 @@ fn run_action(ctx: &Ctx, g: &'static GameDef, action: &str, opts: &StartOpts) ->
         }
         "client_update" => step_client_update(ctx, g),
         "client_full" => step_client_full(ctx, g, opts.dest.as_deref()),
+        "client_slim" => step_client_slim(ctx, g, opts.dest.as_deref()),
+        "client_slim_repair" => step_slim_repair(ctx, g),
+        "client_remove_full" => step_remove_full(ctx, g),
         "launch" => {
             step_install(ctx, g)?;
             let auto = ctx.st.config.lock().unwrap().auto_update;
@@ -1001,6 +1028,12 @@ fn step_client_update(ctx: &Ctx, g: &GameDef) -> Result<Outcome, String> {
     let branch = ctx.st.branch(g);
     let client = ctx.st.client_path(g).filter(|c| client_ok(g, &branch, Some(c))).ok_or("Choose your game folder first.")?;
     let client = PathBuf::from(client);
+    if slim::is_slim(&client) {
+        // Never patch these with Zift: it would read the placeholder files as zeros.
+        client_closed(ctx, g)?;
+        slim_ready(ctx, g, &client, None)?;
+        return Ok(Outcome::Done(format!("Slim client updated to {}.", clients::installed_version(&gi, &client).unwrap_or_default())));
+    }
     let have = clients::installed_version(&gi, &client)
         .ok_or_else(|| format!("Couldn't read the client version ({} is missing).", gi.version_file))?;
     let steps = clients::chain(&gi, &have, &gi.current)
@@ -1170,6 +1203,165 @@ fn step_client_full(ctx: &Ctx, g: &GameDef, dest: Option<&str>) -> Result<Outcom
     Ok(Outcome::Done(format!("Game client {} is ready in {}.", full.version, game.display())))
 }
 
+// ─────────────────────── slim client (beta) ───────────────────────
+
+/// The production folder a slim client may read from, once the setting is on.
+fn slim_production(st: &AppState, g: &GameDef) -> Result<PathBuf, String> {
+    let saved = st.slim_saved(g);
+    if !saved.enabled {
+        return Err("This is a slim client. Turn on Slim game client in Settings to use it, or choose your full client.".into());
+    }
+    let production = saved.production.ok_or("Choose your production game folder in Settings under Slim game client first.")?;
+    slim::find_production(Path::new(&production))
+        .map_err(|_| format!("Your production game wasn't found in {production}. Choose its folder again under Settings → Slim game client."))
+}
+
+/// Brings `client` to the version this server needs, showing the tool's progress.
+fn slim_tool(ctx: &Ctx, g: &GameDef, client: &Path, extra: &[std::ffi::OsString]) -> Result<serde_json::Value, String> {
+    let production = slim_production(&ctx.st, g)?;
+    ctx.phase("client-slim-check", "Checking the slim client");
+    ctx.log(&format!("{} reads from {}", client.display(), production.display()));
+    let mut current = "client-slim-check";
+    slim::run(&ctx.st.checkout(g), client, &production, extra, &ctx.path_env, &|| ctx.cancelled(), &mut |line, step| {
+        let Some(s) = step else { return ctx.log(line) };
+        if s.phase != current {
+            current = s.phase;
+            ctx.phase(s.phase, s.message);
+        }
+        if let Some(p) = s.percent {
+            ctx.progress(s.phase, s.message, p, s.detail);
+        }
+    })
+}
+
+/// Gets a slim client ready and then up to the version the server needs, with the same patches
+/// a full client uses. `first` are the arguments for getting it ready; None when that's done.
+fn slim_ready(ctx: &Ctx, g: &GameDef, client: &Path, first: Option<&[std::ffi::OsString]>) -> Result<serde_json::Value, String> {
+    ctx.st.refresh_index();
+    let gi = ctx.st.game_index(g).ok_or("There are no client updates listed for this game.")?;
+    let steps = |c: &Path| clients::installed_version(&gi, c).and_then(|v| clients::chain(&gi, &v, &gi.current)).unwrap_or_default();
+    let (mut changed, mut downloaded, mut patches) = (0, 0, 0);
+    // Without patches first: a client that isn't there or isn't complete has nothing to patch.
+    let mut done = serde_json::Value::Null;
+    if let Some(extra) = first {
+        done = slim_tool(ctx, g, client, extra)?;
+        changed += done["changed_files"].as_u64().unwrap_or(0);
+        downloaded += done["downloaded"].as_u64().unwrap_or(0);
+    }
+    // More than once only when the tool had to go back to the published release.
+    for _ in 0..3 {
+        let todo = steps(client);
+        if todo.is_empty() {
+            break;
+        }
+        let branch = ctx.st.branch(g);
+        let checkout = ctx.st.checkout(g);
+        if !build_current(&ctx.st, g, &checkout, &branch, &ctx.path_env) {
+            step_build(ctx, g)?; // the tool reads patches with a small library from there
+        }
+        let downloads = clients::downloads_dir(client);
+        std::fs::create_dir_all(&downloads).map_err(|e| format!("Can't create {}: {e}", downloads.display()))?;
+        let aria2 = clients::aria2_exe(&ctx.st.tools)?;
+        let plan = plan_patches(ctx, todo, &downloads, "")?;
+        for (i, job) in plan.iter().enumerate() {
+            let tag = if plan.len() > 1 { format!(" ({}/{})", i + 1, plan.len()) } else { String::new() };
+            let had = clients::is_complete(&job.file, job.size);
+            download_patch(ctx, &aria2, &downloads, job, &tag, "")?;
+            downloaded += if had { 0 } else { job.size };
+        }
+        // The game may have been started while the download ran.
+        client_closed(ctx, g)?;
+        let args: Vec<std::ffi::OsString> = plan.iter().flat_map(|j| ["--patch".into(), j.file.clone().into()]).collect();
+        done = slim_tool(ctx, g, client, &args)?;
+        changed += done["changed_files"].as_u64().unwrap_or(0);
+        downloaded += done["downloaded"].as_u64().unwrap_or(0);
+        patches += plan.len();
+        if steps(client).is_empty() {
+            for job in &plan {
+                let _ = std::fs::remove_file(&job.file);
+            }
+            let _ = std::fs::remove_dir(&downloads); // only removes it if empty
+        }
+    }
+    if !steps(client).is_empty() {
+        return Err(format!("The slim client couldn't be brought to {}. The downloads are kept; check the log, then try again.", gi.current));
+    }
+    Ok(serde_json::json!({ "changed_files": changed, "downloaded": downloaded, "patches": patches, "client": done["client"] }))
+}
+
+/// Makes a slim copy of the chosen client in a new folder and switches to it. The old
+/// folder is only read. Without a client yet, everything production lacks is downloaded.
+fn step_client_slim(ctx: &Ctx, g: &GameDef, dest: Option<&str>) -> Result<Outcome, String> {
+    if !ctx.st.slim_saved(g).enabled {
+        return Err("Turn on Slim game client in Settings first.".into());
+    }
+    let production = slim_production(&ctx.st, g)?;
+    let branch = ctx.st.branch(g);
+    let current = ctx.st.client_path(g).filter(|c| client_ok(g, &branch, Some(c))).map(PathBuf::from);
+    if current.as_deref().is_some_and(slim::is_slim) {
+        return Err("Your game client is already slim.".into());
+    }
+    let dest = PathBuf::from(dest.ok_or("Choose where to put the slim client first.")?);
+    if current.iter().chain([&production, &ctx.st.checkout(g)]).any(|p| slim::overlaps(p, &dest)) {
+        return Err("Put the slim client in a folder of its own, outside your game folders and the server folder.".into());
+    }
+    client_closed(ctx, g)?;
+    let seed: Vec<std::ffi::OsString> = current.iter().flat_map(|c| ["--seed".into(), c.into()]).collect();
+    let done = slim_ready(ctx, g, &dest, Some(&seed))?;
+    if let Some(why) = client_problem(g, &branch, dest.to_str()) {
+        return Err(format!("The slim client was made, but {why}"));
+    }
+    if let Some(c) = &current {
+        let n = slim::carry_settings(c, &dest)?;
+        ctx.log(&format!("Copied {n} settings file(s) from {}", c.display()));
+        ctx.st.config.lock().unwrap().game(g.id).full_client = Some(c.display().to_string());
+    }
+    ctx.st.set_client_path(g, dest.display().to_string());
+    ctx.st.save()?;
+    let downloaded = clients::gib(done["downloaded"].as_u64().unwrap_or(0));
+    Ok(Outcome::Done(match &current {
+        Some(c) => format!("Your slim client is ready in {} ({downloaded} downloaded). {} is unchanged; try the slim client before you delete it.", dest.display(), c.display()),
+        None => format!("Your slim client is ready in {} ({downloaded} downloaded).", dest.display()),
+    }))
+}
+
+/// Reads everything again and replaces what's damaged.
+fn step_slim_repair(ctx: &Ctx, g: &GameDef) -> Result<Outcome, String> {
+    let client = ctx.st.client_path(g).map(PathBuf::from).filter(|c| slim::is_slim(c)).ok_or("The chosen game folder isn't a slim client.")?;
+    client_closed(ctx, g)?;
+    let done = slim_ready(ctx, g, &client, Some(&["--verify".into()]))?;
+    let n = done["changed_files"].as_u64().unwrap_or(0);
+    Ok(Outcome::Done(if n == 0 { "The slim client is complete and undamaged.".into() } else { format!("The slim client is repaired ({n} file{}).", if n == 1 { "" } else { "s" }) }))
+}
+
+/// Deletes the full client that slimming left behind. Only after the slim one proves to be
+/// complete, and only the game's own files.
+fn step_remove_full(ctx: &Ctx, g: &GameDef) -> Result<Outcome, String> {
+    let production = slim_production(&ctx.st, g)?;
+    let client = ctx.st.client_path(g).map(PathBuf::from).filter(|c| slim::is_slim(c)).ok_or("Use the slim client first, then delete the full one.")?;
+    let full = ctx.st.slim_saved(g).full_client.map(PathBuf::from).ok_or("There's no full client left to delete.")?;
+    if slim::is_slim(&full) || !full.join(g.client_marker).is_file() || [&client, &production, &ctx.st.checkout(g)].iter().any(|p| slim::overlaps(p, &full)) {
+        return Err(format!("{} isn't a separate full client, so nothing was deleted.", full.display()));
+    }
+    if procs::game_running(g.process_name, full.to_str()) {
+        return Err(format!("Close {} first.", g.title));
+    }
+    client_closed(ctx, g)?;
+    slim_tool(ctx, g, &client, &[])?;
+    let msg = "Deleting the full client";
+    ctx.phase("client-remove", msg);
+    ctx.log(&format!("Deleting the game files in {}", full.display()));
+    let done = slim::remove_full(&full, &|| ctx.cancelled(), &mut |n, of, b| {
+        if n % 50 == 0 || n == of {
+            ctx.progress("client-remove", msg, n as f64 * 100.0 / of as f64, format!("{n} / {of} files · {} freed", clients::gib(b)));
+        }
+    })?;
+    ctx.st.config.lock().unwrap().game(g.id).full_client = None;
+    ctx.st.save()?;
+    let rest = if done.kept { format!(" Files that aren't part of the game, such as combat logs, are still in {}.", full.display()) } else { String::new() };
+    Ok(Outcome::Done(format!("Deleted the full client and freed {}.{rest}", clients::gib(done.bytes))))
+}
+
 // ─────────────────────────── commands ───────────────────────────
 
 #[derive(Deserialize, Default)]
@@ -1227,6 +1419,9 @@ fn start(app: AppHandle, game: String, action: String, opts: Option<StartOpts>) 
         "tc_restore" => "Restoring your save",
         "client_update" => CLIENT_UPDATE_LABEL,
         "client_full" => "Downloading the full game client",
+        "client_slim" => "Making the slim client",
+        "client_slim_repair" => "Checking the slim client",
+        "client_remove_full" => "Deleting the full client",
         _ => "Working",
     };
     let a = action.clone();
@@ -1262,8 +1457,45 @@ fn set_client(st: State<'_, Shared>, game: String, path: String) -> Result<(), S
         let hint = g.branch_def(&branch).map(|b| b.client_hint).filter(|s| !s.is_empty()).unwrap_or(g.client_hint);
         return Err(if why.starts_with("That's the") { why } else { format!("{why} {}.", hint.replace("{version}", &v)) });
     }
+    if slim::is_slim(&p) {
+        slim_production(&st, g)?;
+    }
     st.set_client_path(g, p.display().to_string());
     st.save()
+}
+
+/// The production game a slim client reads from. It's only ever read.
+#[tauri::command]
+fn set_production(st: State<'_, Shared>, game: String, path: String) -> Result<(), String> {
+    let g = games::find(&game)?;
+    let found = slim::find_production(Path::new(path.trim().trim_matches('"')))?;
+    if st.client_path(g).is_some_and(|c| slim::overlaps(Path::new(&c), &found)) {
+        return Err("That's the folder this server's game client is in. Choose your normal Zenless Zone Zero install.".into());
+    }
+    st.config.lock().unwrap().game(g.id).production_path = Some(found.display().to_string());
+    st.save()
+}
+
+/// Turns the slim client setting on or off. Neither changes any game folder.
+#[tauri::command]
+fn set_slim(st: State<'_, Shared>, game: String, on: bool) -> Result<(), String> {
+    let g = games::find(&game)?;
+    slim_switch(&st, g, on)?;
+    st.save()
+}
+
+fn slim_switch(st: &AppState, g: &GameDef, on: bool) -> Result<(), String> {
+    if !g.slim {
+        return Err(format!("{} has no slim client.", g.title));
+    }
+    if on {
+        let production = st.slim_saved(g).production.ok_or("Choose your production game folder first.")?;
+        slim::find_production(Path::new(&production))?;
+    } else if st.client_path(g).is_some_and(|c| slim::is_slim(Path::new(&c))) {
+        return Err("Your game folder is a slim client, which needs this setting. Choose your full client first.".into());
+    }
+    st.config.lock().unwrap().game(g.id).slim = on;
+    Ok(())
 }
 
 /// Saves the list of DLLs to load into a game. Newly added ones are checked first.
@@ -1541,6 +1773,8 @@ pub fn run() {
             set_client,
             save_settings,
             set_inject,
+            set_production,
+            set_slim,
             get_prereqs,
             install_prereq,
             validate_client,
@@ -1653,6 +1887,50 @@ mod status_tests {
         });
         let got = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("reading the status hung");
         assert_eq!(got, [("azurepro", false, false), ("kaysanrooms", false, true)]);
+    }
+
+    /// Off by default, and only a real production folder lets it be switched on.
+    #[test]
+    fn slim_needs_the_setting_and_a_production_folder() {
+        assert!(!Config::default().game("kaysanrooms").slim);
+        let old: Config = serde_json::from_str(r#"{"install_root": null, "games": {"kaysanrooms": {"client_path": "x", "branch": null}}}"#).unwrap();
+        assert!(!old.games["kaysanrooms"].slim, "settings from older launchers stay valid, with it off");
+
+        let base = std::env::temp_dir().join(format!("slim-switch-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let st = AppState {
+            config: Mutex::new(old),
+            config_path: base.join("config.json"),
+            default_root: base.join("servers"),
+            tools: base.join("tools"),
+            busy: Mutex::new(HashMap::new()),
+            checked: Mutex::new(HashMap::new()),
+            path_cache: Mutex::new(None),
+            index: Mutex::new(clients::bundled_index()),
+            cancel: Mutex::new(Default::default()),
+        };
+        let g = games::find("kaysanrooms").unwrap();
+        assert!(slim_switch(&st, games::find("azurepro").unwrap(), true).is_err());
+        assert!(slim_switch(&st, g, true).unwrap_err().contains("production"));
+        let production = base.join("ZenlessZoneZero Game");
+        st.config.lock().unwrap().game(g.id).production_path = Some(production.display().to_string());
+        assert!(slim_switch(&st, g, true).is_err(), "the folder is gone");
+        std::fs::create_dir_all(production.join(r"ZenlessZoneZero_Data\StreamingAssets\Blocks")).unwrap();
+        std::fs::write(production.join("ZenlessZoneZero.exe"), b"").unwrap();
+
+        // A slim folder can't be used while the setting is off, nor the setting turned off while one is in use.
+        let slim = base.join("slim");
+        std::fs::create_dir_all(&slim).unwrap();
+        std::fs::write(slim.join(".slim-install.json"), r#"{"direct": true}"#).unwrap();
+        assert!(slim_production(&st, g).unwrap_err().contains("Settings"));
+        slim_switch(&st, g, true).unwrap();
+        assert_eq!(slim_production(&st, g).unwrap(), production);
+        st.set_client_path(g, slim.display().to_string());
+        assert!(slim_switch(&st, g, false).unwrap_err().contains("full client"));
+        st.set_client_path(g, base.display().to_string());
+        slim_switch(&st, g, false).unwrap();
+        assert!(!st.slim_saved(g).enabled);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 
