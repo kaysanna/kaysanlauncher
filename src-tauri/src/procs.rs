@@ -65,7 +65,12 @@ pub struct Streamed {
 
 /// Run to completion, handing every output line (split on `\n` and `\r`, so git's
 /// progress counters arrive as they update) to `on_line`.
-pub fn stream(mut cmd: Command, mut on_line: impl FnMut(&str)) -> Result<Streamed, String> {
+pub fn stream(cmd: Command, on_line: impl FnMut(&str)) -> Result<Streamed, String> {
+    stream_until(cmd, &|| false, on_line)
+}
+
+/// The same, but ends the program as soon as `cancelled` says so.
+pub fn stream_until(mut cmd: Command, cancelled: &dyn Fn() -> bool, mut on_line: impl FnMut(&str)) -> Result<Streamed, String> {
     let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -96,6 +101,10 @@ pub fn stream(mut cmd: Command, mut on_line: impl FnMut(&str)) -> Result<Streame
     // start servers that inherit the output handles and keep them open for as long
     // as they run, so waiting for end-of-file would hang until the servers stop.
     let status = loop {
+        if cancelled() {
+            let _ = child.kill();
+            break child.wait().map_err(|e| e.to_string())?;
+        }
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(line) => push(line, &mut tail),
             Err(mpsc::RecvTimeoutError::Disconnected) => break child.wait().map_err(|e| e.to_string())?,

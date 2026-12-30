@@ -24,6 +24,15 @@ pub struct GameCfg {
     pub build_secs: Option<u64>,    /// Extra DLLs loaded into the game when it starts (XXMI and the like).
     #[serde(default)]
     pub inject: Vec<crate::inject::InjectDll>,
+    /// Slim game client (beta): off until the player turns it on.
+    #[serde(default)]
+    pub slim: bool,
+    /// The production game a slim client reads from.
+    #[serde(default)]
+    pub production_path: Option<String>,
+    /// The full client that was in use before slimming.
+    #[serde(default)]
+    pub full_client: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]

@@ -17,7 +17,7 @@
 
   type View = 'game' | 'setup' | 'settings';
   type Toast = { id: number; kind: 'ok' | 'error' | 'info'; text: string };
-  type Confirm = { title: string; body: string; okLabel: string; danger?: boolean; remember?: string; run: (remember: boolean) => void };
+  type Confirm = { title: string; body: string; okLabel: string; danger?: boolean; remember?: string; other?: { label: string; run: () => void }; run: (remember: boolean) => void };
 
   const win = inTauri ? getCurrentWindow() : null;
 
@@ -91,7 +91,7 @@
     if (info.phase.startsWith('client-')) {
       const tp = taskProg[g.id];
       if (tp) return Math.floor(tp.pct);
-      return info.phase === 'client-prepare' ? null : 0;
+      return info.phase === 'client-prepare' || info.phase.startsWith('client-slim') ? null : 0;
     }
     if (info.phase === 'download') {
       const lines = (logs[g.id] ?? []).slice(-6).reverse();
@@ -277,7 +277,7 @@
     // is installed: patch it, or install a fresh client somewhere else.
     const cu = g.client_update;
     if (g.client_ok && cu?.state === 'patch') {
-      return { label: 'Update client', act: () => askClientUpdate(g), alt: cu.full_bytes ? { label: 'Install new client', act: () => askFullClient(g) } : undefined };
+      return { label: 'Update client', act: () => askClientUpdate(g), alt: cu.full_bytes && !g.slim?.active ? { label: 'Install new client', act: () => askFullClient(g) } : undefined };
     }
     if (g.client_ok && cu?.state === 'full') return { label: 'Install new client', act: () => askFullClient(g) };
     if (!r.installed) return { label: 'Install', act: () => run(g, 'install') };
@@ -338,7 +338,8 @@
   }
 
   const gib = (b: number) => `${(b / 1024 ** 3).toFixed(2)} GiB`;
-  const CANCELLABLE = ['client-download', 'client-verify', 'client-extract'];
+  const CANCELLABLE = ['client-download', 'client-verify', 'client-extract', 'client-remove'];
+  const cancellable = (phase = '') => CANCELLABLE.includes(phase) || phase.startsWith('client-slim');
 
   function askClientUpdate(g: GameStatus) {
     clientMenu = false;
@@ -346,7 +347,7 @@
     if (!cu) return;
     confirm = {
       title: `Update the game client to ${cu.required}?`,
-      body: `${cu.downloaded ? `The ${cu.steps.join(', ')} update is already downloaded. This applies it to` : `Downloads the ${cu.steps.join(', ')} update (${gib(cu.patch_bytes)}) and applies it to`} ${g.client_path}. The game and servers are closed first and read-only game files are made writable. The update file is deleted once it's applied, and a stopped download resumes where it left off.`,
+      body: `${cu.downloaded ? `The ${cu.steps.join(', ')} update is already downloaded. This applies it to` : `Downloads the ${cu.steps.join(', ')} update (${gib(cu.patch_bytes)}) and applies it to`} ${g.client_path}. The game and servers are closed first${g.slim?.active ? '' : ' and read-only game files are made writable'}. The update file is deleted once it's applied, and a stopped download resumes where it left off.`,
       okLabel: 'Update game',
       run: () => run(g, 'client_update'),
     };
@@ -370,6 +371,67 @@
       okLabel: 'Download',
       run: () => run(g, 'client_full', { dest: picked }),
     };
+  }
+
+  // ── slim game client (beta) ──
+  async function chooseProduction(g: GameStatus) {
+    const picked = await pickFolder({ directory: true, title: 'Choose the folder of your normal Zenless Zone Zero install' });
+    if (typeof picked !== 'string') return;
+    try {
+      await api.setProduction(g.id, picked);
+    } catch (e) {
+      toast('error', String(e));
+    }
+    refresh();
+  }
+  async function setSlim(g: GameStatus, box: HTMLInputElement) {
+    const on = box.checked;
+    try {
+      await api.setSlim(g.id, on);
+    } catch (e) {
+      box.checked = !on;
+      toast('error', String(e));
+    }
+    refresh();
+  }
+  /** Starts a client task from Settings and shows the page its progress is on. */
+  function runShown(g: GameStatus, action: Action, opts?: StartOpts) {
+    select(g.id);
+    run(g, action, opts);
+  }
+  function askSlim(g: GameStatus, dest?: string) {
+    clientMenu = false;
+    const to = dest ?? g.slim!.suggested;
+    confirm = {
+      title: 'Slim your game client? (beta)',
+      body: g.client_ok
+        ? `This makes a slim copy in ${to} and switches the launcher to it. ${g.client_path} is only read, not changed, and stays until you delete it. It needs about 9 GiB of free space on that drive for now, and takes a while because both games are read in full.`
+        : `This makes a slim client in ${to}. Everything your production game doesn't have is downloaded, about 8 GiB. You can cancel and continue later.`,
+      okLabel: 'Slim my install',
+      other: { label: 'Another folder…', run: async () => {
+        const picked = await pickFolder({ directory: true, title: 'Choose an empty folder for the slim client' });
+        if (typeof picked === 'string') askSlim(g, picked);
+      } },
+      run: () => runShown(g, 'client_slim', { dest: to }),
+    };
+  }
+  function askRemoveFull(g: GameStatus) {
+    confirm = {
+      title: 'Delete the full client?',
+      body: `This permanently deletes the game files in ${g.slim!.full_client}. The slim client is checked first. Files that aren't part of the game, such as combat logs, stay there. To go back to a full client later, you'd have to download it again.`,
+      okLabel: 'Delete game files',
+      danger: true,
+      run: () => runShown(g, 'client_remove_full'),
+    };
+  }
+  async function useFullAgain(g: GameStatus) {
+    try {
+      await api.setClient(g.id, g.slim!.full_client!);
+      toast('ok', 'Using your full client again. The slim one is kept.');
+    } catch (e) {
+      toast('error', String(e));
+    }
+    refresh();
   }
 
   const clientOutdated = (g: GameStatus) =>
@@ -811,6 +873,64 @@
               {/if}
             </div>
 
+            {#each ov.games.filter((x) => x.slim) as g (g.id)}
+              {@const s = g.slim!}
+              {@const ready = !!s.production && !s.production_problem}
+              <div class="panel liquid-glass span-2" use:glass={{ blurRadius: 9 }}>
+                <h2 class="panel-title">Slim game client <span class="chip-sm beta">Beta</span></h2>
+                <div class="setting">
+                  <div class="grow">
+                    <div class="setting-name">Production game folder</div>
+                    <div class="setting-desc" class:mono-path={!!s.production}>{s.production ?? 'Your normal Zenless Zone Zero install. Needed before the slim client can be turned on.'}</div>
+                    {#if s.production_problem}<div class="setting-desc warn-text">{s.production_problem}</div>{/if}
+                  </div>
+                  <div class="row gap-sm">
+                    <button class="btn ghost" disabled={!!g.busy || g.running} onclick={() => chooseProduction(g)}>{s.production ? 'Change…' : 'Choose…'}</button>
+                  </div>
+                </div>
+                <label class="setting" class:off={!ready && !s.enabled}>
+                  <div>
+                    <div class="setting-name">Use a slim client for {g.title}</div>
+                    <div class="setting-desc">Takes about 9 GiB instead of 75 by reading the files both games share from your production game, so keep that one installed. It's only read, never changed. Turning this on doesn't change your game folder yet.</div>
+                  </div>
+                  <input type="checkbox" class="switch" checked={s.enabled} disabled={(!ready && !s.enabled) || !!g.busy} onchange={(e) => setSlim(g, e.currentTarget)} />
+                </label>
+                {#if s.enabled && !s.active}
+                  <div class="setting">
+                    <div class="grow">
+                      <div class="setting-name">{g.client_ok ? 'Slim my install' : 'Get the slim client'}</div>
+                      <div class="setting-desc">{s.unavailable ?? (g.client_ok ? 'Makes a slim copy next to your current client and switches to it. Your current client stays until you delete it.' : "Downloads only what your production game doesn't have.")}</div>
+                    </div>
+                    <div class="row gap-sm">
+                      <button class="btn" disabled={!!s.unavailable || !ready || !!g.busy || g.running} onclick={() => askSlim(g)}>{g.client_ok ? 'Slim my install…' : 'Get it…'}</button>
+                    </div>
+                  </div>
+                {:else if s.active}
+                  <div class="setting">
+                    <div class="grow">
+                      <div class="setting-name">Slim client in use</div>
+                      <div class="setting-desc mono-path">{g.client_path}</div>
+                    </div>
+                    <div class="row gap-sm">
+                      <button class="btn ghost" disabled={!ready || !!g.busy || g.running} onclick={() => runShown(g, 'client_slim_repair')}>Check and repair</button>
+                    </div>
+                  </div>
+                  {#if s.full_client}
+                    <div class="setting">
+                      <div class="grow">
+                        <div class="setting-name">Your full client is still here</div>
+                        <div class="setting-desc mono-path">{s.full_client}</div>
+                      </div>
+                      <div class="row gap-sm">
+                        <button class="btn ghost" disabled={!!g.busy || g.running} onclick={() => useFullAgain(g)}>Use it again</button>
+                        <button class="btn danger" disabled={!ready || !!g.busy || g.running} onclick={() => askRemoveFull(g)}>Delete…</button>
+                      </div>
+                    </div>
+                  {/if}
+                {/if}
+              </div>
+            {/each}
+
             <div class="panel liquid-glass span-2" use:glass={{ blurRadius: 9 }}>
               <h2 class="panel-title">Companion apps</h2>
               <div class="setting">
@@ -1011,7 +1131,7 @@
                     <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M12 8v5M12 16v.01" /></svg>
                   {/if}
                   {#if !g.client_ok}Get the game
-                  {:else if cu.version}Client {cu.version}{cu.preload?.ready ? ` · ${cu.preload.version} preloaded` : ''}
+                  {:else if cu.version}{g.slim?.active ? 'Slim client' : 'Client'} {cu.version}{cu.preload?.ready ? ` · ${cu.preload.version} preloaded` : ''}
                   {:else}Client version unknown{/if}
                 </button>
                 {#if g.client_ok}
@@ -1091,8 +1211,8 @@
             {#if g.busy}
               {@const pct = progress(g)}
               <div class="activity-line"><span class="spinner"></span>{phases[g.id] ?? g.busy}{#if pct !== null}<span class="pct">{pct}%</span>{/if}</div>
-              {#if taskProg[g.id]?.detail}
-                <div class="activity-tail mono">{taskProg[g.id]?.detail}{#if CANCELLABLE.includes(phaseInfo[g.id]?.phase ?? '')} · <button class="link inline" onclick={() => api.cancelTask(g.id)}>Cancel</button>{/if}</div>
+              {#if taskProg[g.id]?.detail || cancellable(phaseInfo[g.id]?.phase)}
+                <div class="activity-tail mono">{taskProg[g.id]?.detail ?? ''}{#if cancellable(phaseInfo[g.id]?.phase)}{taskProg[g.id]?.detail ? ' · ' : ''}<button class="link inline" onclick={() => api.cancelTask(g.id)}>Cancel</button>{/if}</div>
               {:else}
                 <div class="activity-tail mono">{(logs[g.id] ?? []).at(-1) ?? ''}</div>
               {/if}
@@ -1230,8 +1350,9 @@
             {#if g.client_path}<p class="client-path mono" title={g.client_path}>{g.client_path}</p>{/if}
             <p class="save-state">
               {#if !g.client_ok}No game folder chosen. The server needs the {cu.required} client.
-              {:else if cu.state === 'current'}Your client is {cu.version}, the version the server needs.
-              {:else if cu.state === 'patch'}Your client is {cu.version}. The server needs {cu.required}.
+              {:else if cu.state === 'slim'}Your slim client is {cu.version ?? 'unfinished'}. Play updates it to {cu.required}.
+              {:else if cu.state === 'current'}Your {g.slim?.active ? 'slim client' : 'client'} is {cu.version}, the version the server needs.
+              {:else if cu.state === 'patch'}Your {g.slim?.active ? 'slim client' : 'client'} is {cu.version}. The server needs {cu.required}.
               {:else if cu.state === 'full'}Your client is {cu.version}. There's no patch from it to {cu.required}, so the full client is needed.
               {:else if cu.state === 'newer'}Your client is {cu.version}, newer than the {cu.required} the server supports.
               {:else}The client version couldn't be read from this folder.{/if}
@@ -1246,6 +1367,15 @@
                 {cu.preload.ready ? `${cu.preload.version} is preloaded` : g.preloading ? `Preloading ${cu.preload.version}…` : `Preload ${cu.preload.version}`} <span class="menu-size">{gib(cu.preload.bytes)}</span>
               </button>
               <p class="save-note">The server still needs {cu.required}. {cu.preload.version} installs when the server moves to it.</p>
+            {/if}
+            {#if g.slim?.active}
+              <button class="menu-item" role="menuitem" disabled={!!g.busy || g.running || !g.slim.enabled} onclick={() => { clientMenu = false; run(g, 'client_slim_repair'); }}>
+                Check and repair <span class="chip-sm beta">Beta</span>
+              </button>
+            {:else if g.slim?.enabled}
+              <button class="menu-item" role="menuitem" disabled={!!g.busy || g.running || !!g.slim.unavailable || !!g.slim.production_problem} title={g.slim.unavailable ?? g.slim.production_problem ?? ''} onclick={() => askSlim(g)}>
+                {g.client_ok ? 'Slim my install' : 'Get the slim client'} <span class="chip-sm beta">Beta</span>
+              </button>
             {/if}
             {#if cu.full_bytes}
               <button class="menu-item" role="menuitem" disabled={!!g.busy || g.running} onclick={() => askFullClient(g)}>
@@ -1392,6 +1522,7 @@
         {/if}
         <div class="row gap end">
           <button class="btn ghost" onclick={() => (confirm = null)}>Cancel</button>
+          {#if c.other}<button class="btn ghost" onclick={() => { const pick = c.other!.run; confirm = null; pick(); }}>{c.other.label}</button>{/if}
           <button class="btn" class:danger={c.danger} onclick={() => {
             // Take the action before closing: c follows confirm, so it's null afterwards.
             const action = c.run;
