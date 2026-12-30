@@ -386,11 +386,11 @@
     clientMenu = true;
   }
 
-  async function saveSettings(patch: Partial<{ auto_update: boolean; auto_set_aside: boolean }>) {
+  async function saveSettings(patch: Partial<{ auto_update: boolean; auto_set_aside: boolean; compress_logs: boolean }>) {
     if (!ov) return;
     const s = ov.settings;
     try {
-      await api.saveSettings(patch.auto_update ?? s.auto_update, patch.auto_set_aside ?? s.auto_set_aside);
+      await api.saveSettings(patch.auto_update ?? s.auto_update, patch.auto_set_aside ?? s.auto_set_aside, patch.compress_logs ?? s.compress_logs);
       await refresh();
     } catch (e) {
       toast('error', String(e));
@@ -809,6 +809,14 @@
                   <div class="progress"><span></span></div>
                 </div>
               {/if}
+              <label class="setting">
+                <div class="grow">
+                  <div class="setting-name">Compress combat logs</div>
+                  <div class="setting-desc">When you close the launcher, shrink kaysanrooms combat logs to about an eighth of their size. They stay where they are and open as usual. If the game is running, this waits until you close it.</div>
+                  <div class="setting-desc setting-note">With a large backlog of logs, your drive may be busy for some time after closing.</div>
+                </div>
+                <input type="checkbox" class="switch" checked={ov.settings.compress_logs} onchange={(e) => saveSettings({ compress_logs: e.currentTarget.checked })} />
+              </label>
             </div>
 
             <div class="panel liquid-glass span-2" use:glass={{ blurRadius: 9 }}>

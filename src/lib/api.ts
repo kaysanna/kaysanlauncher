@@ -78,6 +78,7 @@ export interface Settings {
   default_root: string;
   auto_update: boolean;
   auto_set_aside: boolean;
+  compress_logs: boolean;
   root_chosen: boolean;
   version: string;
 }
@@ -136,7 +137,8 @@ const realApi = {
     invoke<void>('start', { game, action, opts: opts ?? null }),
   setClient: (game: string, path: string) => invoke<void>('set_client', { game, path }),
   cancelTask: (key: string) => invoke<void>('cancel_task', { key }),
-  saveSettings: (autoUpdate: boolean, autoSetAside: boolean) => invoke<void>('save_settings', { autoUpdate, autoSetAside }),
+  saveSettings: (autoUpdate: boolean, autoSetAside: boolean, compressLogs: boolean) =>
+    invoke<void>('save_settings', { autoUpdate, autoSetAside, compressLogs }),
   setInject: (game: string, dlls: InjectDll[]) => invoke<void>('set_inject', { game, dlls }),
   chooseInstallRoot: (path: string | null) => invoke<void>('choose_install_root', { path }),
   moveInstallRoot: (path: string) => invoke<void>('move_install_root', { path }),
@@ -158,7 +160,9 @@ const previewApi: typeof realApi = {
   start: async () => {},
   setClient: async () => {},
   cancelTask: async () => {},
-  saveSettings: async () => {},
+  saveSettings: async (auto_update: boolean, auto_set_aside: boolean, compress_logs: boolean) => {
+    Object.assign(mockOverview.settings, { auto_update, auto_set_aside, compress_logs });
+  },
   setInject: async (game: string, dlls: InjectDll[]) => {
     const g = mockOverview.games.find((x) => x.id === game);
     if (g) g.inject = structuredClone(dlls);
