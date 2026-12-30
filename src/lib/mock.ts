@@ -9,6 +9,7 @@ export const mockOverview: Overview = {
     default_root: 'C:\\Users\\you\\AppData\\Local\\com.kaysanlauncher.app\\servers',
     auto_update: true,
     auto_set_aside: false,
+    compress_logs: false,
     root_chosen: true,
     version: '0.1.0',
   },

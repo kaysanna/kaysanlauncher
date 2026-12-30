@@ -4,6 +4,7 @@ mod conpty;
 mod games;
 mod git;
 mod inject;
+mod logs;
 mod prereqs;
 mod procs;
 mod selfupdate;
@@ -168,6 +169,7 @@ struct Settings {
     default_root: String,
     auto_update: bool,
     auto_set_aside: bool,
+    compress_logs: bool,
     root_chosen: bool,
     version: String,
 }
@@ -1387,6 +1389,7 @@ async fn overview(st: State<'_, Shared>) -> Result<serde_json::Value, String> {
             default_root: st.default_root.display().to_string(),
             auto_update: cfg.auto_update,
             auto_set_aside: cfg.auto_set_aside,
+            compress_logs: cfg.compress_logs,
             // Existing installs count as chosen, so upgrades skip the first-startup step.
             // Any branch's copy counts, not only the selected one (a branch that isn't
             // downloaded yet must not bring back the first-startup screen).
@@ -1521,11 +1524,12 @@ fn set_inject(st: State<'_, Shared>, game: String, dlls: Vec<inject::InjectDll>)
 }
 
 #[tauri::command]
-fn save_settings(st: State<'_, Shared>, auto_update: bool, auto_set_aside: bool) -> Result<(), String> {
+fn save_settings(st: State<'_, Shared>, auto_update: bool, auto_set_aside: bool, compress_logs: bool) -> Result<(), String> {
     {
         let mut cfg = st.config.lock().unwrap();
         cfg.auto_update = auto_update;
         cfg.auto_set_aside = auto_set_aside;
+        cfg.compress_logs = compress_logs;
     }
     st.save()
 }
@@ -1723,6 +1727,10 @@ pub fn apply_update_from_args(args: &[String]) -> bool {
     selfupdate::apply_from_args(args)
 }
 
+pub fn compress_logs_from_args(args: &[String]) -> bool {
+    logs::compress_from_args(args)
+}
+
 #[tauri::command]
 fn self_update_status() -> selfupdate::UpdateStatus {
     UPDATER.status()
@@ -1791,9 +1799,17 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while starting Kaysan Launcher")
-        .run(|_app, event| {
-            // A downloaded update installs after the launcher closes.
+        .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                // Not on "Restart now": the launcher opens again right away.
+                if UPDATER.status().phase != "installing" {
+                    let st = app.state::<Shared>();
+                    let cfg = st.config.lock().unwrap().clone();
+                    if let Err(e) = logs::on_exit(&cfg, &st.config_path, &st.tools) {
+                        eprintln!("Could not start compressing combat logs: {e}");
+                    }
+                }
+                // A downloaded update installs after the launcher closes.
                 UPDATER.on_exit();
             }
         });

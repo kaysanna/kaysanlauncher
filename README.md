@@ -44,6 +44,7 @@ npm run tauri build -- --no-bundle   # src-tauri/target/release/kaysanlauncher.e
 | `src/routes/+page.svelte` | The interface |
 | `src/lib/glass.ts`, `liquid-glass.css` | Liquid glass (from stormaref/LiquidGlassSkill, MIT) |
 | `src-tauri/src/selfupdate.rs` | Launcher self-update |
+| `src-tauri/src/logs.rs` | Optional combat log compression when the launcher closes |
 
 ## Releasing
 

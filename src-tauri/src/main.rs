@@ -7,5 +7,9 @@ fn main() {
     if kaysanlauncher_lib::apply_update_from_args(&args) {
         return;
     }
+    // Started by the closing launcher to compress combat logs in the background.
+    if kaysanlauncher_lib::compress_logs_from_args(&args) {
+        return;
+    }
     kaysanlauncher_lib::run()
 }

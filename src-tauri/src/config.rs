@@ -45,6 +45,9 @@ pub struct Config {
     /// Azurepro: set aside official-launcher downloads without asking each time.
     #[serde(default)]
     pub auto_set_aside: bool,
+    /// Compress combat logs in place when the launcher closes.
+    #[serde(default)]
+    pub compress_logs: bool,
     /// The player confirmed where server files go (first-startup step).
     #[serde(default)]
     pub root_chosen: bool,
@@ -57,7 +60,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { install_root: None, auto_update: true, auto_set_aside: false, root_chosen: false, python: None, games: HashMap::new() }
+        Config { install_root: None, auto_update: true, auto_set_aside: false, compress_logs: false, root_chosen: false, python: None, games: HashMap::new() }
     }
 }
 
