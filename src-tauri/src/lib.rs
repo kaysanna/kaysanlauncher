@@ -1240,12 +1240,13 @@ fn slim_ready(ctx: &Ctx, g: &GameDef, client: &Path, first: Option<&[std::ffi::O
     ctx.st.refresh_index();
     let gi = ctx.st.game_index(g).ok_or("There are no client updates listed for this game.")?;
     let steps = |c: &Path| clients::installed_version(&gi, c).and_then(|v| clients::chain(&gi, &v, &gi.current)).unwrap_or_default();
-    let (mut changed, mut downloaded, mut patches) = (0, 0, 0);
+    let (mut changed, mut damaged, mut downloaded, mut patches) = (0, 0, 0, 0);
     // Without patches first: a client that isn't there or isn't complete has nothing to patch.
     let mut done = serde_json::Value::Null;
     if let Some(extra) = first {
         done = slim_tool(ctx, g, client, extra)?;
         changed += done["changed_files"].as_u64().unwrap_or(0);
+        damaged += done["damaged_files"].as_u64().unwrap_or(0);
         downloaded += done["downloaded"].as_u64().unwrap_or(0);
     }
     // More than once only when the tool had to go back to the published release.
@@ -1286,7 +1287,7 @@ fn slim_ready(ctx: &Ctx, g: &GameDef, client: &Path, first: Option<&[std::ffi::O
     if !steps(client).is_empty() {
         return Err(format!("The slim client couldn't be brought to {}. The downloads are kept; check the log, then try again.", gi.current));
     }
-    Ok(serde_json::json!({ "changed_files": changed, "downloaded": downloaded, "patches": patches, "client": done["client"] }))
+    Ok(serde_json::json!({ "changed_files": changed, "damaged_files": damaged, "downloaded": downloaded, "patches": patches, "client": done["client"] }))
 }
 
 /// Makes a slim copy of the chosen client in a new folder and switches to it. The old
@@ -1330,7 +1331,8 @@ fn step_slim_repair(ctx: &Ctx, g: &GameDef) -> Result<Outcome, String> {
     let client = ctx.st.client_path(g).map(PathBuf::from).filter(|c| slim::is_slim(c)).ok_or("The chosen game folder isn't a slim client.")?;
     client_closed(ctx, g)?;
     let done = slim_ready(ctx, g, &client, Some(&["--verify".into()]))?;
-    let n = done["changed_files"].as_u64().unwrap_or(0);
+    // Not changed_files: a full check lists every file it reads from production there.
+    let n = done["damaged_files"].as_u64().unwrap_or(0);
     Ok(Outcome::Done(if n == 0 { "The slim client is complete and undamaged.".into() } else { format!("The slim client is repaired ({n} file{}).", if n == 1 { "" } else { "s" }) }))
 }
 

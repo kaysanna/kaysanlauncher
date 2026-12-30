@@ -43,7 +43,8 @@ fn has_game(dir: &Path) -> bool {
 }
 
 /// The production game folder for what the player picked: that folder, or the game folder
-/// inside it (the official launcher puts the game in a subfolder of its own).
+/// inside it (the official launcher puts the game in a subfolder of its own, Steam in one
+/// under `games`).
 pub fn find_production(picked: &Path) -> Result<PathBuf, String> {
     if has_game(picked) {
         return Ok(picked.to_path_buf());
@@ -51,9 +52,12 @@ pub fn find_production(picked: &Path) -> Result<PathBuf, String> {
     if picked.join(BETA_EXE).is_file() {
         return Err("That's the beta client. Choose the folder of your normal Zenless Zone Zero install.".into());
     }
-    let inside: Vec<PathBuf> = std::fs::read_dir(picked)
-        .map(|d| d.flatten().map(|e| e.path()).filter(|p| has_game(p)).collect())
-        .unwrap_or_default();
+    let inside: Vec<PathBuf> = [picked.to_path_buf(), picked.join("games")]
+        .iter()
+        .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
+        .map(|e| e.path())
+        .filter(|p| has_game(p))
+        .collect();
     match inside.as_slice() {
         [one] => Ok(one.clone()),
         [] => Err(format!("{PRODUCTION_EXE} and its game files weren't found in that folder. Choose the folder of your normal Zenless Zone Zero install.")),
@@ -426,6 +430,9 @@ mod tests {
         let game = d.0.join("Program/ZenlessZoneZero Game");
         assert_eq!(find_production(&game).unwrap(), game);
         assert!(same(&find_production(&d.0.join("Program")).unwrap(), &game));
+        d.put("Steam/games/ZenlessZoneZero Game/ZenlessZoneZero.exe", "");
+        d.put("Steam/games/ZenlessZoneZero Game/ZenlessZoneZero_Data/StreamingAssets/Blocks/1.blk", "");
+        assert!(same(&find_production(&d.0.join("Steam")).unwrap(), &d.0.join("Steam/games/ZenlessZoneZero Game")));
         assert!(find_production(&d.0.join("beta")).unwrap_err().contains("beta client"));
         assert!(find_production(&d.0.join("half")).is_err(), "an unfinished install has no game files");
         assert!(find_production(&d.0.join("nowhere")).is_err());
