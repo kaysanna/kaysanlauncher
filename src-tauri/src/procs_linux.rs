@@ -51,6 +51,13 @@ pub fn powershell_file(script: &Path, args: &[String], path_env: &str) -> Comman
     cmd
 }
 
+pub fn shell_file(script: &Path, args: &[String], path_env: &str) -> Command {
+    let mut cmd = command("sh", path_env);
+    cmd.arg(script);
+    cmd.args(args);
+    cmd
+}
+
 const WINE_PS_BOOTSTRAP: &str = r#"
 function global:Start-Process {
     [CmdletBinding()]
@@ -554,6 +561,18 @@ mod tests {
         let exe = command("/tmp/a game.exe", "/usr/bin:/bin");
         assert_eq!(exe.get_program(), "wine");
         assert_eq!(exe.get_args().next().unwrap(), "/tmp/a game.exe");
+    }
+
+    #[test]
+    fn shell_scripts_run_directly_with_arguments() {
+        let script = shell_file(
+            Path::new("/tmp/build.sh"),
+            &["-Zig".into(), "/tmp/zig".into()],
+            "/usr/bin:/bin",
+        );
+        assert_eq!(script.get_program(), "sh");
+        let args: Vec<_> = script.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert_eq!(args, vec!["/tmp/build.sh", "-Zig", "/tmp/zig"]);
     }
 
     #[test]

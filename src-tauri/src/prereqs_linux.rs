@@ -146,14 +146,6 @@ pub fn check(tools: &Path, path_env: &str) -> Vec<Prereq> {
     ];
     for p in [
         check_tool(
-            "pwsh",
-            "PowerShell 7",
-            "Runs the server build and play scripts",
-            "pwsh",
-            &["--version"],
-            path_env,
-        ),
-        check_tool(
             "wine",
             "Wine",
             "Runs Windows game clients and bundled patch tools",
@@ -200,7 +192,6 @@ pub fn install_hint(id: &str) -> String {
         "git" => "git",
         "python" => "python3",
         "node" => "Node.js 22 or newer",
-        "pwsh" => "PowerShell 7 (pwsh)",
         "wine" => "Wine (64-bit)",
         "aria2" => "aria2",
         "zig" => "Zig 0.16.0 for x86_64 Linux",

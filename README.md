@@ -5,17 +5,17 @@
 A Windows and Linux launcher for two private servers:
 
 - **Azurepro** — [gitlab.com/na-group9403544/azurepro](https://gitlab.com/na-group9403544/azurepro) (`main`)
-- **kaysanrooms** — [gitlab.com/na-group9403544/kaysanrooms](https://gitlab.com/na-group9403544/kaysanrooms) (`main`, or **Audio** = `kaysanroomswithparse`)
+- **kaysanrooms** — [gitlab.com/j4rv/kaysanrooms](https://gitlab.com/j4rv/kaysanrooms) (`main`, or **Audio** = `kaysanroomswithparse`)
 
 It downloads each server, pulls updates from GitLab, rebuilds when something changed and starts the game, using each repository's own build and play scripts. The interface uses a liquid glass design.
 
 ## For players
 
 1. On Windows, download `KaysanLauncher.exe` from [Releases](../../releases/latest). On Linux, build a native package using the Development instructions below.
-2. Open **Setup** and install the required tools. Linux users install them with their distribution's package manager; the launcher checks for Git, Zig 0.16.0, Python 3.9+, Node.js 22+, PowerShell 7, Wine and aria2.
+2. Open **Setup** and install the required tools. Linux users install them with their distribution's package manager; the launcher checks for Git, Zig 0.16.0, Python 3.9+, Node.js 22+, Wine and aria2.
 3. Pick a game, press **Install**, then choose your game folder and press **Play**.
 
-On Linux, choose the Windows game folder inside a 64-bit Wine/Lutris prefix (under `drive_c`). The launcher derives and exports that prefix as `WINEPREFIX` when running the game's PowerShell play script. The checked-out server scripts must support PowerShell 7 and Linux; the launcher does not emulate Windows shell commands. Native game clients remain Windows executables and run through Wine.
+On Linux, choose the Windows game folder inside a 64-bit Wine/Lutris prefix (under `drive_c`). The launcher derives and exports that prefix as `WINEPREFIX` when running server scripts. kaysanrooms uses POSIX `.sh` entry points from its checkout; Azurepro currently uses PowerShell 7. Native game clients remain Windows executables and run through Wine.
 
 Linux builds do not self-update; install a newer package or build manually. Windows-only features—self-updating EXEs, NTFS combat-log compression and in-process DLL injection—are not available on Linux; configure Wine DLL overrides in Lutris instead.
 
@@ -30,7 +30,7 @@ Both are single EXEs that update themselves, and both are linked in the launcher
 
 ## Development
 
-Requires Node.js 22+ and Rust stable. Windows builds also need the Visual Studio C++ build tools. Linux builds need the Tauri system libraries (including WebKitGTK 4.1 and GTK 3 development headers), plus PowerShell 7, Wine, Git, Zig 0.16.0, Python 3.9+, Node.js 22+ and aria2 to exercise the launcher features.
+Requires Node.js 22+ and Rust stable. Windows builds also need the Visual Studio C++ build tools. Linux builds need the Tauri system libraries (including WebKitGTK 4.1 and GTK 3 development headers), plus Wine, Git, Zig 0.16.0, Python 3.9+, Node.js 22+ and aria2. Azurepro still requires PowerShell 7 on Linux; kaysanrooms does not.
 
 ```powershell
 npm install
@@ -47,7 +47,7 @@ npm run tauri dev
 npm run tauri build -- --bundles deb,appimage
 ```
 
-The launcher binary is under `src-tauri/target/release/`; bundles are in `src-tauri/target/release/bundle/`. The PowerShell scripts are run by `pwsh`; Windows-only commands inside those upstream scripts must be ported there before they can work on Linux.
+The launcher binary is under `src-tauri/target/release/`; bundles are in `src-tauri/target/release/bundle/`. kaysanrooms runs its Linux `.sh` scripts natively. Azurepro's PowerShell scripts are run by `pwsh` until they are ported.
 
 | Path | What |
 | --- | --- |

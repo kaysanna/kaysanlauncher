@@ -433,12 +433,37 @@ impl Ctx {
         git::run(dir, &self.path_env, args, &mut |l| self.log(l))
     }
     fn script(&self, g: &GameDef, dir: &Path, script: &str, args: &[String]) -> Result<procs::Streamed, String> {
-        let path = dir.join(script);
+        #[cfg(target_os = "linux")]
+        let (path, mut cmd) = if let Some(shell_script) = g.linux_script(script) {
+            let path = dir.join(shell_script);
+            if !path.is_file() {
+                return Err(format!("{shell_script} is missing from the checkout."));
+            }
+            self.log(&format!("$ {shell_script} {}", args.join(" ")));
+            let cmd = procs::shell_file(&path, args, &self.path_env);
+            (path, cmd)
+        } else {
+            let path = dir.join(script);
+            if !path.is_file() {
+                return Err(format!("{script} is missing from the checkout."));
+            }
+            self.log(&format!("$ {script} {}", args.join(" ")));
+            let cmd = procs::powershell_file(&path, args, &self.path_env);
+            (path, cmd)
+        };
+        #[cfg(windows)]
+        let (path, mut cmd) = {
+            let path = dir.join(script);
+            if !path.is_file() {
+                return Err(format!("{script} is missing from the checkout."));
+            }
+            self.log(&format!("$ {script} {}", args.join(" ")));
+            let cmd = procs::powershell_file(&path, args, &self.path_env);
+            (path, cmd)
+        };
         if !path.is_file() {
             return Err(format!("{script} is missing from the checkout."));
         }
-        self.log(&format!("$ {script} {}", args.join(" ")));
-        let mut cmd = procs::powershell_file(&path, args, &self.path_env);
         #[cfg(target_os = "linux")]
         if script.eq_ignore_ascii_case(g.play_script) {
             if let Some(client) = self.st.client_path(g) {
@@ -829,9 +854,18 @@ fn watch_game_then_stop(ctx: &Ctx, g: &'static GameDef) {
         }
         let dir = st.checkout(g);
         let script = dir.join(g.stop_script);
+        #[cfg(target_os = "linux")]
+        let script = g.linux_script(g.stop_script).map(|s| dir.join(s)).unwrap_or(script);
         if !script.is_file() {
             return;
         }
+        #[cfg(target_os = "linux")]
+        let mut cmd = if g.linux_script(g.stop_script).is_some() {
+            procs::shell_file(&script, &[], &path_env)
+        } else {
+            procs::powershell_file(&script, &[], &path_env)
+        };
+        #[cfg(windows)]
         let mut cmd = procs::powershell_file(&script, &[], &path_env);
         cmd.current_dir(&dir);
         match procs::stream(cmd, |l| log(l)) {

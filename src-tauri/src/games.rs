@@ -127,7 +127,7 @@ pub const GAMES: &[GameDef] = &[
         id: "kaysanrooms",
         title: "kaysanrooms",
         subtitle: "CNBetaWin {version} client",
-        repo: "https://gitlab.com/na-group9403544/kaysanrooms.git",
+        repo: "https://gitlab.com/j4rv/kaysanrooms.git",
         branches: &[
             Branch { name: "main", label: "Main", note: "Voice-pack downloads off", subtitle: "", client_hint: "", client_data: "", tc: None },
             Branch { name: "kaysanroomswithparse", label: "Audio", note: "Voice packs and combat parser", subtitle: "", client_hint: "", client_data: "", tc: None },
@@ -172,6 +172,21 @@ impl GameDef {
     }
     pub fn branch_def(&self, name: &str) -> Option<&'static Branch> {
         self.branches.iter().find(|b| b.name == name)
+    }
+
+    /// Linux POSIX counterpart for a kaysanrooms script. Azurepro keeps using
+    /// its existing PowerShell entry points until they are ported.
+    #[cfg(target_os = "linux")]
+    pub fn linux_script(&self, script: &str) -> Option<&'static str> {
+        if self.id != "kaysanrooms" {
+            return None;
+        }
+        match script {
+            "scripts/build.ps1" => Some("scripts/build.sh"),
+            "scripts/Play.ps1" => Some("scripts/Play.sh"),
+            "scripts/Stop-Services.ps1" => Some("scripts/Stop-Services.sh"),
+            _ => None,
+        }
     }
     /// The TC standard save for a branch: its own, or else the game's.
     pub fn tc_for(&self, branch: &str) -> TcSave {
