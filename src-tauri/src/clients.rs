@@ -17,6 +17,7 @@ const BUNDLED_INDEX: &str = include_str!("../../clients.json");
 /// Zift (AGPL-3.0, https://git.dynamibyte.com/DynamiByte/Zift), shipped unmodified.
 const ZIFT: &[u8] = include_bytes!("../assets/zift/zift.exe");
 /// aria2 1.37.0 (GPL-2.0, https://github.com/aria2/aria2), shipped unmodified.
+#[cfg(windows)]
 const ARIA2: &[u8] = include_bytes!("../assets/aria2/aria2c.exe");
 
 // ───────────────────────────── index ─────────────────────────────
@@ -325,17 +326,47 @@ pub fn assess(gi: &GameIndex, client: Option<&Path>) -> ClientUpdate {
 // ─────────────────────────── downloads ───────────────────────────
 
 pub fn free_bytes(dir: &Path) -> Option<u64> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-    // Walk up to a folder that exists (the target may not be created yet).
-    let mut d = dir;
-    while !d.exists() {
-        d = d.parent()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        // Walk up to a folder that exists (the target may not be created yet).
+        let mut d = dir;
+        while !d.exists() {
+            d = d.parent()?;
+        }
+        let wide: Vec<u16> = d.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut free = 0u64;
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut free,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        (ok != 0).then_some(free)
     }
-    let wide: Vec<u16> = d.as_os_str().encode_wide().chain(Some(0)).collect();
-    let mut free = 0u64;
-    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
-    (ok != 0).then_some(free)
+    #[cfg(target_os = "linux")]
+    {
+        let mut existing = dir;
+        while !existing.exists() {
+            existing = existing.parent()?;
+        }
+        let output = std::process::Command::new("df")
+            .args(["-Pk", "--"])
+            .arg(existing)
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let line = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .last()?
+            .to_string();
+        line.split_whitespace().nth(3)?.parse::<u64>().ok()?.checked_mul(1024)
+    }
 }
 
 pub fn gib(b: u64) -> String {
@@ -534,7 +565,21 @@ pub fn zift_exe(tools: &Path) -> Result<PathBuf, String> {
 }
 
 pub fn aria2_exe(tools: &Path) -> Result<PathBuf, String> {
-    bundled_tool(tools, "aria2", "aria2c.exe", ARIA2)
+    #[cfg(windows)]
+    {
+        bundled_tool(tools, "aria2", "aria2c.exe", ARIA2)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = tools;
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        std::env::split_paths(&path)
+            .map(|dir| dir.join("aria2c"))
+            .find(|p| p.is_file())
+            .ok_or_else(|| {
+                "aria2c is required for game client downloads. Install aria2 with your Linux package manager.".into()
+            })
+    }
 }
 
 // ─────────────────────────── aria2 ───────────────────────────
@@ -1302,6 +1347,7 @@ mod tests {
     /// The bundled Zift applies a delta to a folder with a read-only file once the
     /// attribute is cleared, and the version file moves to the target version.
     #[test]
+    #[cfg(windows)]
     fn bundled_zift_applies_after_clearing_read_only() {
         let dir = std::env::temp_dir().join(format!("zift-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1356,6 +1402,7 @@ mod tests {
 
     /// Real Zift runs on a folder without the crash reporter (fine) and without a game file (not fine).
     #[test]
+    #[cfg(windows)]
     fn missing_crash_reporter_is_not_a_failed_update() {
         let dir = std::env::temp_dir().join(format!("zift-reporter-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

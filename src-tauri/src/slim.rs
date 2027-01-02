@@ -13,15 +13,15 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
-const TOOL: &str = r"scripts\direct_client.py";
+const TOOL: &str = "scripts/direct_client.py";
 /// The release the checkout expects; the one in `runtime` (git-ignored) wins, for testing
 /// files that aren't published yet.
-const RELEASES: [&str; 2] = [r"runtime\direct-release.json", r"scripts\direct-release.json"];
+const RELEASES: [&str; 2] = ["runtime/direct-release.json", "scripts/direct-release.json"];
 const STATE: &str = ".slim-install.json";
 const MAP: &str = "direct.map";
 const PRODUCTION_EXE: &str = "ZenlessZoneZero.exe";
 const BETA_EXE: &str = "ZenlessZoneZeroBeta.exe";
-const PERSISTENT: &str = r"ZenlessZoneZeroBeta_Data\Persistent";
+const PERSISTENT: &str = "ZenlessZoneZeroBeta_Data/Persistent";
 const FOLDER_NAME: &str = "ZZZ slim client";
 
 // ───────────────────────────── folders ─────────────────────────────
@@ -39,7 +39,7 @@ pub fn is_slim(client: &Path) -> bool {
 }
 
 fn has_game(dir: &Path) -> bool {
-    dir.join(PRODUCTION_EXE).is_file() && dir.join(r"ZenlessZoneZero_Data\StreamingAssets\Blocks").is_dir()
+    dir.join(PRODUCTION_EXE).is_file() && dir.join("ZenlessZoneZero_Data/StreamingAssets/Blocks").is_dir()
 }
 
 /// The production game folder for what the player picked: that folder, or the game folder
@@ -67,8 +67,8 @@ pub fn find_production(picked: &Path) -> Result<PathBuf, String> {
 
 fn norm(p: &Path) -> String {
     let full = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let text = full.display().to_string();
-    text.trim_start_matches(r"\\?\").replace('/', "\\").trim_end_matches('\\').to_lowercase()
+    let text = full.display().to_string().replace('\\', "/");
+    text.trim_start_matches("//?/").trim_end_matches('/').to_lowercase()
 }
 
 pub fn same(a: &Path, b: &Path) -> bool {
@@ -77,8 +77,8 @@ pub fn same(a: &Path, b: &Path) -> bool {
 
 /// One folder is the other, or is inside it.
 pub fn overlaps(a: &Path, b: &Path) -> bool {
-    let (a, b) = (norm(a) + "\\", norm(b) + "\\");
-    a.starts_with(&b) || b.starts_with(&a)
+    let (a, b) = (norm(a), norm(b));
+    a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/"))
 }
 
 /// Where a new slim client goes unless the player picks a folder: next to the current one.
@@ -307,7 +307,7 @@ pub struct Removed {
 
 /// A relative path from a game list that can't lead out of the folder.
 fn safe_name(name: &str) -> Option<PathBuf> {
-    let p = PathBuf::from(name.replace('/', "\\"));
+    let p = PathBuf::from(name.replace('\\', "/"));
     let plain = !name.is_empty() && !name.contains(':') && p.components().all(|c| matches!(c, Component::Normal(_)));
     plain.then_some(p)
 }
@@ -361,7 +361,7 @@ pub fn remove_full(root: &Path, cancelled: &dyn Fn() -> bool, progress: &mut dyn
         let parent = path.parent().unwrap().to_path_buf();
         let ok = *inside.entry(parent.clone()).or_insert_with(|| {
             let here = name.parent().unwrap().display().to_string().to_lowercase();
-            norm(&parent) == format!("{real_root}\\{here}").trim_end_matches('\\')
+            norm(&parent) == format!("{real_root}/{here}").trim_end_matches('/')
         });
         let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
         if !ok || !meta.is_file() {

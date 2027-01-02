@@ -2,7 +2,7 @@
 
 ![Kaysan Launcher on the Azurepro tab, with Lan Xiangzi as the background](docs/screenshot.webp)
 
-A Windows launcher for two private servers:
+A Windows and Linux launcher for two private servers:
 
 - **Azurepro** — [gitlab.com/na-group9403544/azurepro](https://gitlab.com/na-group9403544/azurepro) (`main`)
 - **kaysanrooms** — [gitlab.com/na-group9403544/kaysanrooms](https://gitlab.com/na-group9403544/kaysanrooms) (`main`, or **Audio** = `kaysanroomswithparse`)
@@ -11,11 +11,15 @@ It downloads each server, pulls updates from GitLab, rebuilds when something cha
 
 ## For players
 
-1. Download `KaysanLauncher.exe` from [Releases](../../releases/latest) and run it. No installer needed.
-2. Open **Setup** and install anything missing (Git, Zig 0.16.0, Python, Node.js).
+1. On Windows, download `KaysanLauncher.exe` from [Releases](../../releases/latest). On Linux, build a native package using the Development instructions below.
+2. Open **Setup** and install the required tools. Linux users install them with their distribution's package manager; the launcher checks for Git, Zig 0.16.0, Python 3.9+, Node.js 22+, PowerShell 7, Wine and aria2.
 3. Pick a game, press **Install**, then choose your game folder and press **Play**.
 
-The launcher updates itself and the servers automatically. Your saves stay in each server's own folder and are never touched by updates or repairs.
+On Linux, choose the Windows game folder inside a 64-bit Wine/Lutris prefix (under `drive_c`). The launcher derives and exports that prefix as `WINEPREFIX` when running the game's PowerShell play script. The checked-out server scripts must support PowerShell 7 and Linux; the launcher does not emulate Windows shell commands. Native game clients remain Windows executables and run through Wine.
+
+Linux builds do not self-update; install a newer package or build manually. Windows-only features—self-updating EXEs, NTFS combat-log compression and in-process DLL injection—are not available on Linux; configure Wine DLL overrides in Lutris instead.
+
+On Windows the launcher updates itself; on both platforms it can update the servers automatically. Your saves stay in each server's own folder and are never touched by updates or repairs.
 
 ## Companion apps
 
@@ -26,7 +30,7 @@ Both are single EXEs that update themselves, and both are linked in the launcher
 
 ## Development
 
-Requires Node.js 22+, Rust (stable, MSVC) and the Visual Studio C++ build tools.
+Requires Node.js 22+ and Rust stable. Windows builds also need the Visual Studio C++ build tools. Linux builds need the Tauri system libraries (including WebKitGTK 4.1 and GTK 3 development headers), plus PowerShell 7, Wine, Git, Zig 0.16.0, Python 3.9+, Node.js 22+ and aria2 to exercise the launcher features.
 
 ```powershell
 npm install
@@ -34,6 +38,16 @@ npm run tauri dev      # run the app
 npm run dev            # UI only, in a browser, with preview data
 npm run tauri build -- --no-bundle   # src-tauri/target/release/kaysanlauncher.exe
 ```
+
+On Linux, install Tauri's prerequisites for your distribution (for Debian/Ubuntu: `build-essential curl wget file libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev`) and build native packages with:
+
+```sh
+npm install
+npm run tauri dev
+npm run tauri build -- --bundles deb,appimage
+```
+
+The launcher binary is under `src-tauri/target/release/`; bundles are in `src-tauri/target/release/bundle/`. The PowerShell scripts are run by `pwsh`; Windows-only commands inside those upstream scripts must be ported there before they can work on Linux.
 
 | Path | What |
 | --- | --- |
@@ -48,7 +62,7 @@ npm run tauri build -- --no-bundle   # src-tauri/target/release/kaysanlauncher.e
 
 ## Releasing
 
-Releases are built on your PC, the same way as AzureCTL:
+Windows releases are built on your PC, the same way as AzureCTL:
 
 1. Bump `version` in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `package.json`.
 2. Commit and push to `main`.
@@ -56,7 +70,7 @@ Releases are built on your PC, the same way as AzureCTL:
 
 The script builds the EXE, uploads it as the only asset of a new release, checks that GitHub's SHA-256 digest matches the file, and publishes it. Older releases stay up.
 
-## How self-update works
+## Windows self-update
 
 Once per launch the app asks GitHub's latest-release API for a newer version. If there is one, it downloads `KaysanLauncher.exe` in the background and checks its size and SHA-256 against the digest GitHub reports. When you close the launcher, or click **Restart now**, a staged copy replaces the EXE (Restart now also opens the new version). Server files, saves and settings are never touched.
 

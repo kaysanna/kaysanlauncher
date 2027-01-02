@@ -33,6 +33,8 @@ fn sha(bytes: &[u8]) -> Vec<u8> {
 
 /// Local time as YYYYMMDD-HHMMSS.
 pub fn stamp() -> String {
+    #[cfg(windows)]
+    {
     use windows_sys::Win32::System::SystemInformation::GetLocalTime;
     let t = unsafe {
         let mut t = std::mem::zeroed();
@@ -40,6 +42,18 @@ pub fn stamp() -> String {
         t
     };
     format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("date")
+            .arg("+%Y%m%d-%H%M%S")
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("unix-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()))
+    }
 }
 
 fn backups(save: &Path) -> Vec<PathBuf> {

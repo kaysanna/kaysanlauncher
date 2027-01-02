@@ -91,6 +91,7 @@ export interface ClientUpdate {
 }
 
 export interface Settings {
+  platform: 'windows' | 'linux';
   install_root: string;
   default_root: string;
   auto_update: boolean;

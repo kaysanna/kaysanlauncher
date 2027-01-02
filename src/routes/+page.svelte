@@ -642,7 +642,6 @@
         <span class="status-dot {hs.tone}" role="status" aria-label={hs.text} title={hs.text}>
           <span class="status-dot-label">{hs.text}</span>
         </span>
-      {:else}
         <span class="status-dot muted" aria-hidden="true"></span>
       {/if}
       Kaysan Launcher
@@ -723,7 +722,14 @@
         <!-- setup -->
         <section class="page setup-page">
           <h1>Setup</h1>
-          <p class="lead">The servers are built from source on this PC, so a few free tools are needed. Each one installs with one click.</p>
+          <p class="lead">
+            The servers are built from source on this PC, so a few free tools are needed.
+            {#if ov.settings.platform === 'linux'}
+              Install missing tools with your distribution's package manager. For Play, use a 64-bit Wine/Lutris prefix and choose the Windows game folder inside its <span class="mono">drive_c</span>.
+            {:else}
+              Each missing tool can be installed here.
+            {/if}
+          </p>
           <div class="prereq-list liquid-glass" use:glass={{ blurRadius: 9 }}>
             {#each prereqs as p (p.id)}
               <div class="prereq">
@@ -736,7 +742,7 @@
                 </div>
                 {#if !p.ok}
                   <button class="btn" disabled={!!ov.setupBusy} onclick={() => api.installPrereq(p.id).catch((e) => toast('error', String(e)))}>
-                    {ov.setupBusy === `Installing ${p.id}` ? 'Installing…' : 'Install'}
+                    {ov.setupBusy === `Installing ${p.id}` ? 'Installing…' : ov.settings.platform === 'linux' ? 'Instructions' : 'Install'}
                   </button>
                 {/if}
               </div>
@@ -871,6 +877,7 @@
                   <div class="progress"><span></span></div>
                 </div>
               {/if}
+              {#if ov.settings.platform === 'windows'}
               <label class="setting">
                 <div class="grow">
                   <div class="setting-name">Compress combat logs</div>
@@ -879,6 +886,7 @@
                 </div>
                 <input type="checkbox" class="switch" checked={ov.settings.compress_logs} onchange={(e) => saveSettings({ compress_logs: e.currentTarget.checked })} />
               </label>
+              {/if}
             </div>
 
             {#each ov.games.filter((x) => x.slim) as g (g.id)}
@@ -938,7 +946,6 @@
                 {/if}
               </div>
             {/each}
-
             <div class="panel liquid-glass span-2" use:glass={{ blurRadius: 9 }}>
               <h2 class="panel-title">Companion apps</h2>
               <div class="setting">
@@ -970,6 +977,7 @@
               </div>
             </div>
 
+            {#if ov.settings.platform === 'windows'}
             {#each ov.games.filter((x) => x.id === injGame) as g (g.id)}
               {@const hasXxmi = g.inject.some((d) => isXxmi(d.path))}
               <div class="panel liquid-glass span-2" use:glass={{ blurRadius: 9 }}>
@@ -1008,6 +1016,13 @@
                 {/each}
               </div>
             {/each}
+
+            {:else}
+            <div class="panel liquid-glass span-2" use:glass={{ blurRadius: 9 }}>
+              <h2 class="panel-title">Wine game settings</h2>
+              <div class="setting-desc">DLL injection is not available on Linux. Configure Wine DLL overrides in Lutris instead. The launcher uses the prefix inferred from the selected game folder.</div>
+            </div>
+            {/if}
 
             <div class="panel liquid-glass span-2" use:glass={{ blurRadius: 9 }}>
               <div class="gallery-head">

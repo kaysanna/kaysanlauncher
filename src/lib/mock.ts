@@ -5,6 +5,7 @@ export const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in
 
 export const mockOverview: Overview = {
   settings: {
+    platform: 'windows',
     install_root: 'C:\\Users\\you\\AppData\\Local\\com.kaysanlauncher.app\\servers',
     default_root: 'C:\\Users\\you\\AppData\\Local\\com.kaysanlauncher.app\\servers',
     auto_update: true,
