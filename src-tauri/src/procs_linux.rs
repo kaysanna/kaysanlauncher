@@ -1,6 +1,7 @@
 //! Native Linux process helpers and Wine-aware execution.
 
 use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -12,7 +13,7 @@ pub fn command(program: &str, path_env: &str) -> Command {
     let mut cmd = if program.eq_ignore_ascii_case("powershell.exe") {
         Command::new("pwsh")
     } else if program.to_ascii_lowercase().ends_with(".exe") {
-        let mut cmd = Command::new("wine");
+        let mut cmd = Command::new(wine_program());
         cmd.arg(program);
         cmd
     } else if program == "python"
@@ -28,6 +29,16 @@ pub fn command(program: &str, path_env: &str) -> Command {
         .env("WINEDEBUG", "-all")
         .stdin(Stdio::null());
     cmd
+}
+
+pub fn wine_program() -> OsString {
+    wine_program_from(std::env::var_os("KAYSAN_WINE"))
+}
+
+fn wine_program_from(configured: Option<OsString>) -> OsString {
+    configured
+        .filter(|program| !program.is_empty())
+        .unwrap_or_else(|| OsString::from("wine"))
 }
 
 fn program_on_path(program: &str, path_env: &str) -> bool {
@@ -77,7 +88,8 @@ function global:Start-Process {
         [string]$Verb
     )
     if ($FilePath.EndsWith('.exe', [StringComparison]::OrdinalIgnoreCase)) {
-        $nativeProgram = 'wine'
+        $nativeProgram = $env:KAYSAN_WINE
+        if ([string]::IsNullOrWhiteSpace($nativeProgram)) { $nativeProgram = 'wine' }
         $nativeArgs = @($FilePath) + @($ArgumentList)
         if ([IO.Path]::GetFileName($FilePath) -match '^(powershell|pwsh)\.exe$') {
             $nativeProgram = 'pwsh'
@@ -559,8 +571,29 @@ mod tests {
         assert_eq!(script.get_program(), "pwsh");
 
         let exe = command("/tmp/a game.exe", "/usr/bin:/bin");
-        assert_eq!(exe.get_program(), "wine");
+        assert_eq!(exe.get_program(), wine_program());
         assert_eq!(exe.get_args().next().unwrap(), "/tmp/a game.exe");
+    }
+
+    #[test]
+    fn wine_program_uses_nonempty_override_or_defaults_to_wine() {
+        assert_eq!(wine_program_from(None), OsString::from("wine"));
+        assert_eq!(
+            wine_program_from(Some(OsString::new())),
+            OsString::from("wine")
+        );
+        assert_eq!(
+            wine_program_from(Some(OsString::from("/path/to/GE Proton/bin/wine"))),
+            OsString::from("/path/to/GE Proton/bin/wine")
+        );
+    }
+
+    #[test]
+    fn powershell_bootstrap_uses_configured_wine_program() {
+        let script = powershell_file(Path::new("/tmp/run.ps1"), &[], "/usr/bin:/bin");
+        let invocation = script.get_args().last().unwrap().to_string_lossy();
+        assert!(invocation.contains("$nativeProgram = $env:KAYSAN_WINE"));
+        assert!(invocation.contains("$nativeProgram = 'wine'"));
     }
 
     #[test]
@@ -571,7 +604,10 @@ mod tests {
             "/usr/bin:/bin",
         );
         assert_eq!(script.get_program(), "sh");
-        let args: Vec<_> = script.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        let args: Vec<_> = script
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
         assert_eq!(args, vec!["/tmp/build.sh", "-Zig", "/tmp/zig"]);
     }
 

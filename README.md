@@ -15,7 +15,7 @@ It downloads each server, pulls updates from GitLab, rebuilds when something cha
 2. Open **Setup** and install the required tools. Linux users install them with their distribution's package manager; the launcher checks for Git, Zig 0.16.0, Python 3.9+, Node.js 22+, Wine and aria2.
 3. Pick a game, press **Install**, then choose your game folder and press **Play**.
 
-On Linux, choose the Windows game folder inside a 64-bit Wine/Lutris prefix (under `drive_c`). The launcher derives and exports that prefix as `WINEPREFIX` when running server scripts. kaysanrooms uses POSIX `.sh` entry points from its checkout; Azurepro currently uses PowerShell 7. Native game clients remain Windows executables and run through Wine.
+On Linux, choose the Windows game folder inside a 64-bit Wine/Lutris prefix (under `drive_c`). The launcher derives and exports that prefix as `WINEPREFIX` when running server scripts. Windows executables run with `wine` by default; set `KAYSAN_WINE` to a Wine-compatible executable to use another runner, such as Lutris's GE-Proton `bin/wine`: `KAYSAN_WINE="/absolute/path/to/GE-Proton/bin/wine" kaysanlauncher`. The override is an executable path, not Steam Proton's `proton` launcher command. kaysanrooms uses POSIX `.sh` entry points from its checkout; Azurepro currently uses PowerShell 7.
 
 Linux builds do not self-update; install a newer package or build manually. Windows-only features—self-updating EXEs, NTFS combat-log compression and in-process DLL injection—are not available on Linux; configure Wine DLL overrides in Lutris instead.
 

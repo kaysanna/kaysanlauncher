@@ -144,12 +144,16 @@ pub fn check(tools: &Path, path_env: &str) -> Vec<Prereq> {
             found: node,
         },
     ];
+    let wine = std::env::var("KAYSAN_WINE")
+        .ok()
+        .filter(|program| !program.is_empty())
+        .unwrap_or_else(|| "wine".into());
     for p in [
         check_tool(
             "wine",
             "Wine",
             "Runs Windows game clients and bundled patch tools",
-            "wine",
+            &wine,
             &["--version"],
             path_env,
         ),
