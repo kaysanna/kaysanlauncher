@@ -1743,9 +1743,6 @@ fn move_install_root(app: AppHandle, path: String) -> Result<(), String> {
                     )
                 })?;
             }
-            #[cfg(target_os = "linux")]
-            move_tree(&from, &to).map_err(|e| format!("Moving {} failed: {e}. The original files were kept.", g.title))?;
-            }
         }
         {
             let mut cfg = ctx.st.config.lock().unwrap();
