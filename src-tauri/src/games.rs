@@ -107,17 +107,17 @@ pub const GAMES: &[GameDef] = &[
         client_marker: "GameAssembly.dll",
         client_hint: "The official JP game folder that contains GameAssembly.dll",
         process_name: "Azurepro.exe",
-        build_script: r"server\scripts\build.ps1",
-        play_script: r"server\scripts\play.ps1",
-        stop_script: r"server\scripts\stop-servers.ps1",
+        build_script: "server/scripts/build.ps1",
+        play_script: "server/scripts/play.ps1",
+        stop_script: "server/scripts/stop-servers.ps1",
         // Client-specific (Chiyo) resources are prepared by play.ps1 itself, so the
         // plain server binary is the marker for a finished build.
-        build_marker: r"server\zig-out\bin\zetsa-gamesv-jp.exe",
+        build_marker: "server/zig-out/bin/zetsa-gamesv-jp.exe",
         build_takes_zig: false,
         build_takes_client: true,
         play_has_switch_revision: true,
-        art_dir: r"server\client-patch\en-patch\assets\launcher\backgrounds",
-        save_file: r"server\saves\active.bin",
+        art_dir: "server/client-patch/en-patch/assets/launcher/backgrounds",
+        save_file: "server/saves/active.bin",
         // cdnsv and gamesv (server\scripts\play.ps1)
         ports: &[(20001, false), (20002, false)],
         tc: TcSave { bytes: include_bytes!("../assets/tc/azurepro-active.bin"), previous: &[] },
@@ -127,7 +127,7 @@ pub const GAMES: &[GameDef] = &[
         id: "kaysanrooms",
         title: "kaysanrooms",
         subtitle: "CNBetaWin {version} client",
-        repo: "https://gitlab.com/na-group9403544/kaysanrooms.git",
+        repo: "https://gitlab.com/j4rv/kaysanrooms.git",
         branches: &[
             Branch { name: "main", label: "Main", note: "Voice-pack downloads off", subtitle: "", client_hint: "", client_data: "", tc: None },
             Branch { name: "kaysanroomswithparse", label: "Audio", note: "Voice packs and combat parser", subtitle: "", client_hint: "", client_data: "", tc: None },
@@ -136,15 +136,15 @@ pub const GAMES: &[GameDef] = &[
         client_marker: "ZenlessZoneZeroBeta.exe",
         client_hint: "The CNBetaWin{version} folder that contains ZenlessZoneZeroBeta.exe",
         process_name: "ZenlessZoneZeroBeta.exe",
-        build_script: r"scripts\build.ps1",
-        play_script: r"scripts\Play.ps1",
-        stop_script: r"scripts\Stop-Services.ps1",
-        build_marker: r"bin\client-patch\kaysan.exe",
+        build_script: "scripts/build.ps1",
+        play_script: "scripts/Play.ps1",
+        stop_script: "scripts/Stop-Services.ps1",
+        build_marker: "bin/client-patch/kaysan.exe",
         build_takes_zig: true,
         build_takes_client: false,
         play_has_switch_revision: false,
-        art_dir: r"assets\launcher\backgrounds",
-        save_file: r"runtime\Persistent\LocalStorage\USD_666.bin",
+        art_dir: "assets/launcher/backgrounds",
+        save_file: "runtime/Persistent/LocalStorage/USD_666.bin",
         // dispatch, SDK and asset mirror (TCP); game and control (UDP) - scripts\Start-Services.ps1
         ports: &[(12401, false), (20100, false), (18080, false), (20501, true), (15810, true)],
         tc: TcSave {
@@ -172,6 +172,21 @@ impl GameDef {
     }
     pub fn branch_def(&self, name: &str) -> Option<&'static Branch> {
         self.branches.iter().find(|b| b.name == name)
+    }
+
+    /// Linux POSIX counterpart for a kaysanrooms script. Azurepro keeps using
+    /// its existing PowerShell entry points until they are ported.
+    #[cfg(target_os = "linux")]
+    pub fn linux_script(&self, script: &str) -> Option<&'static str> {
+        if self.id != "kaysanrooms" {
+            return None;
+        }
+        match script {
+            "scripts/build.ps1" => Some("scripts/build.sh"),
+            "scripts/Play.ps1" => Some("scripts/Play.sh"),
+            "scripts/Stop-Services.ps1" => Some("scripts/Stop-Services.sh"),
+            _ => None,
+        }
     }
     /// The TC standard save for a branch: its own, or else the game's.
     pub fn tc_for(&self, branch: &str) -> TcSave {

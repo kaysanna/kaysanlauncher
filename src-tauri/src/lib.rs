@@ -1,12 +1,36 @@
 mod clients;
 mod config;
+#[cfg(windows)]
+mod conpty;
+#[cfg(target_os = "linux")]
+#[path = "conpty_linux.rs"]
 mod conpty;
 mod games;
 mod git;
+#[cfg(windows)]
 mod inject;
+#[cfg(target_os = "linux")]
+#[path = "inject_linux.rs"]
+mod inject;
+#[cfg(windows)]
 mod logs;
+#[cfg(target_os = "linux")]
+#[path = "logs_linux.rs"]
+mod logs;
+#[cfg(windows)]
 mod prereqs;
+#[cfg(target_os = "linux")]
+#[path = "prereqs_linux.rs"]
+mod prereqs;
+#[cfg(windows)]
 mod procs;
+#[cfg(target_os = "linux")]
+#[path = "procs_linux.rs"]
+mod procs;
+#[cfg(windows)]
+mod selfupdate;
+#[cfg(target_os = "linux")]
+#[path = "selfupdate_linux.rs"]
 mod selfupdate;
 mod slim;
 mod tcsave;
@@ -60,7 +84,7 @@ impl AppState {
     fn save(&self) -> Result<(), String> {
         self.config.lock().unwrap().save(&self.config_path)
     }
-    /// PATH re-read from the registry (so freshly installed tools are found),
+    /// PATH refreshed for the current platform (so installed tools are found),
     /// cached briefly because the status poll calls this every few seconds.
     fn path_env(&self) -> String {
         let mut cache = self.path_cache.lock().unwrap();
@@ -81,6 +105,34 @@ impl AppState {
         let p = match python.as_deref().and_then(Path::parent) {
             Some(dir) => procs::first_on_path(dir, &p),
             None => p,
+        };
+        #[cfg(target_os = "linux")]
+        let p = {
+            let bin = self.tools.join("bin");
+            let _ = std::fs::create_dir_all(&bin);
+            if let Some(python) = python.as_deref() {
+                let shim = bin.join("python");
+                if let Ok(target) = std::fs::canonicalize(python) {
+                    let link = std::fs::read_link(&shim).ok();
+                    let current = link.as_ref().and_then(|path| {
+                        let path = if path.is_absolute() {
+                            path.to_path_buf()
+                        } else {
+                            shim.parent()?.join(path)
+                        };
+                        std::fs::canonicalize(path).ok()
+                    });
+                    if current.as_deref() != Some(target.as_path()) {
+                        if link.is_some() {
+                            let _ = std::fs::remove_file(&shim);
+                        }
+                        if !shim.exists() {
+                            let _ = std::os::unix::fs::symlink(target, shim);
+                        }
+                    }
+                }
+            }
+            procs::first_on_path(&bin, &p)
         };
         let p = procs::first_on_path(&zig, &p);
         *cache = Some((std::time::Instant::now(), p.clone()));
@@ -128,6 +180,46 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
+#[cfg(target_os = "linux")]
+fn move_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    match std::fs::rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(error) if error.raw_os_error() == Some(18) => {
+            copy_tree(from, to)?;
+            std::fs::remove_dir_all(from)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    let result = (|| {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            let source = entry.path();
+            let target = to.join(entry.file_name());
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                copy_tree(&source, &target)?;
+            } else if kind.is_file() {
+                std::fs::copy(&source, &target)?;
+            } else if kind.is_symlink() {
+                let link = std::fs::read_link(&source)?;
+                std::os::unix::fs::symlink(link, target)?;
+            } else {
+                return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, format!("unsupported file type at {}", source.display())));
+            }
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(to);
+    }
+    result
+}
+
 // ───────────────────────────── views ─────────────────────────────
 
 #[derive(Serialize)]
@@ -165,6 +257,7 @@ struct GameStatus {
 
 #[derive(Serialize)]
 struct Settings {
+    platform: &'static str,
     install_root: String,
     default_root: String,
     auto_update: bool,
@@ -339,13 +432,47 @@ impl Ctx {
         self.log(&format!("$ git {}", args.join(" ")));
         git::run(dir, &self.path_env, args, &mut |l| self.log(l))
     }
-    fn script(&self, dir: &Path, script: &str, args: &[String]) -> Result<procs::Streamed, String> {
-        let path = dir.join(script);
+    fn script(&self, g: &GameDef, dir: &Path, script: &str, args: &[String]) -> Result<procs::Streamed, String> {
+        #[cfg(target_os = "linux")]
+        let (path, mut cmd) = if let Some(shell_script) = g.linux_script(script) {
+            let path = dir.join(shell_script);
+            if !path.is_file() {
+                return Err(format!("{shell_script} is missing from the checkout."));
+            }
+            self.log(&format!("$ {shell_script} {}", args.join(" ")));
+            let cmd = procs::shell_file(&path, args, &self.path_env);
+            (path, cmd)
+        } else {
+            let path = dir.join(script);
+            if !path.is_file() {
+                return Err(format!("{script} is missing from the checkout."));
+            }
+            self.log(&format!("$ {script} {}", args.join(" ")));
+            let cmd = procs::powershell_file(&path, args, &self.path_env);
+            (path, cmd)
+        };
+        #[cfg(windows)]
+        let (path, mut cmd) = {
+            let path = dir.join(script);
+            if !path.is_file() {
+                return Err(format!("{script} is missing from the checkout."));
+            }
+            self.log(&format!("$ {script} {}", args.join(" ")));
+            let cmd = procs::powershell_file(&path, args, &self.path_env);
+            (path, cmd)
+        };
         if !path.is_file() {
             return Err(format!("{script} is missing from the checkout."));
         }
-        self.log(&format!("$ {script} {}", args.join(" ")));
-        let mut cmd = procs::powershell_file(&path, args, &self.path_env);
+        #[cfg(target_os = "linux")]
+        if script.eq_ignore_ascii_case(g.play_script) {
+            if let Some(client) = self.st.client_path(g) {
+                if let Some(prefix) = procs::wine_prefix(Path::new(&client)) {
+                    cmd.env("WINEPREFIX", &prefix);
+                    cmd.env("KAYSAN_WINE_PREFIX", &prefix);
+                }
+            }
+        }
         cmd.current_dir(dir);
         procs::stream(cmd, |l| self.log(l))
     }
@@ -512,7 +639,7 @@ fn step_pull(ctx: &Ctx, g: &GameDef, strict: bool) -> Result<u32, String> {
 fn step_stop(ctx: &Ctx, g: &GameDef) -> Result<(), String> {
     let dir = ctx.st.checkout(g);
     if dir.join(g.stop_script).is_file() {
-        let out = ctx.script(&dir, g.stop_script, &[])?;
+        let out = ctx.script(g, &dir, g.stop_script, &[])?;
         if out.code != 0 {
             return Err("The stop script reported an error.".into());
         }
@@ -542,7 +669,7 @@ fn step_build(ctx: &Ctx, g: &GameDef) -> Result<(), String> {
         }
     }
     let started = std::time::Instant::now();
-    let out = ctx.script(&dir, g.build_script, &args)?;
+    let out = ctx.script(g, &dir, g.build_script, &args)?;
     if out.code != 0 {
         return Err(last_error(&out.tail, "The build failed. Open the log for details."));
     }
@@ -627,7 +754,7 @@ fn step_play(ctx: &Ctx, g: &'static GameDef, switch_revision: bool) -> Result<Ou
         args.push("-SwitchRevision".into());
     }
     let injector = start_injector(ctx, g, &client);
-    let out = ctx.script(&dir, g.play_script, &args);
+    let out = ctx.script(g, &dir, g.play_script, &args);
     let out = match out {
         Ok(o) if o.code == 0 => o,
         other => {
@@ -727,9 +854,18 @@ fn watch_game_then_stop(ctx: &Ctx, g: &'static GameDef) {
         }
         let dir = st.checkout(g);
         let script = dir.join(g.stop_script);
+        #[cfg(target_os = "linux")]
+        let script = g.linux_script(g.stop_script).map(|s| dir.join(s)).unwrap_or(script);
         if !script.is_file() {
             return;
         }
+        #[cfg(target_os = "linux")]
+        let mut cmd = if g.linux_script(g.stop_script).is_some() {
+            procs::shell_file(&script, &[], &path_env)
+        } else {
+            procs::powershell_file(&script, &[], &path_env)
+        };
+        #[cfg(windows)]
         let mut cmd = procs::powershell_file(&script, &[], &path_env);
         cmd.current_dir(&dir);
         match procs::stream(cmd, |l| log(l)) {
@@ -1097,10 +1233,14 @@ fn step_client_update(ctx: &Ctx, g: &GameDef) -> Result<Outcome, String> {
         let (code, screen) = match conpty::run(&zift, &args, &client, &mut on_screen) {
             Ok(r) => r,
             Err(e) => {
-                // No ConPTY (very old Windows): run it plainly, without live progress.
+                // Without ConPTY, run Zift plainly and report only its final result.
                 ctx.log(&format!("⚠ {e}; applying without live progress"));
                 let mut cmd = procs::command(&zift.display().to_string(), &ctx.path_env);
                 cmd.args(args).current_dir(&client);
+                #[cfg(target_os = "linux")]
+                if let Some(prefix) = procs::wine_prefix(&client) {
+                    cmd.env("WINEPREFIX", prefix);
+                }
                 let out = procs::stream(cmd, |l| ctx.log(l))?;
                 (out.code, out.tail)
             }
@@ -1385,6 +1525,7 @@ async fn overview(st: State<'_, Shared>) -> Result<serde_json::Value, String> {
         let games: Vec<GameStatus> = games::GAMES.iter().map(|g| status_of(&st, g, &path_env)).collect();
         let cfg = st.config.lock().unwrap().clone();
         let settings = Settings {
+            platform: if cfg!(target_os = "linux") { "linux" } else { "windows" },
             install_root: st.install_root().display().to_string(),
             default_root: st.default_root.display().to_string(),
             auto_update: cfg.auto_update,
@@ -1562,12 +1703,22 @@ fn move_install_root(app: AppHandle, path: String) -> Result<(), String> {
     }
     let new_root = PathBuf::from(path.trim());
     let old_root = st.install_root();
-    let norm = |p: &Path| p.display().to_string().trim_end_matches(['\\', '/']).to_ascii_lowercase();
-    let (n, o) = (norm(&new_root), norm(&old_root));
-    if n == o {
+    #[cfg(windows)]
+    let same = new_root.display().to_string().trim_end_matches(['\\', '/']).eq_ignore_ascii_case(&old_root.display().to_string().trim_end_matches(['\\', '/']));
+    #[cfg(target_os = "linux")]
+    let same = new_root == old_root;
+    if same {
         return Err("That's already the server folder.".into());
     }
-    if n.starts_with(&format!("{o}\\")) || o.starts_with(&format!("{n}\\")) {
+    #[cfg(target_os = "linux")]
+    let overlaps = new_root.starts_with(&old_root) || old_root.starts_with(&new_root);
+    #[cfg(windows)]
+    let overlaps = {
+        let n = new_root.display().to_string().trim_end_matches(['\\', '/']).to_ascii_lowercase();
+        let o = old_root.display().to_string().trim_end_matches(['\\', '/']).to_ascii_lowercase();
+        n.starts_with(&format!("{o}\\")) || o.starts_with(&format!("{n}\\"))
+    };
+    if overlaps {
         return Err("Pick a folder that isn't inside the current one (or the other way around).".into());
     }
     for g in games::GAMES {
@@ -1587,22 +1738,44 @@ fn move_install_root(app: AppHandle, path: String) -> Result<(), String> {
             // Servers hold their executables open; stop them before moving.
             let _ = step_stop(ctx, g);
             for f in g.folders() {
-            let from = old_root.join(&f);
-            if !from.exists() {
-                continue;
-            }
-            ctx.phase("move", &format!("Moving {}", if f == g.id { g.title.to_string() } else { format!("{} ({f})", g.title) }));
-            let to = new_root.join(&f);
-            let mut cmd = procs::command("robocopy.exe", &ctx.path_env);
-            cmd.arg(&from).arg(&to).args(["/E", "/MOVE", "/COPY:DAT", "/DCOPY:DAT", "/R:2", "/W:1", "/NP", "/NDL", "/NJH", "/NJS"]);
-            let out = procs::stream(cmd, |l| ctx.log(l))?;
-            // robocopy: 0-7 success (copied/extra/mismatch info), 8+ failure.
-            if out.code >= 8 || out.code < 0 {
-                return Err(format!("Moving {} failed (robocopy {}). Nothing was deleted that wasn't copied; check the log.", g.title, out.code));
-            }
-            if from.exists() {
-                let _ = std::fs::remove_dir_all(&from);
-            }
+                let from = old_root.join(&f);
+                if !from.exists() {
+                    continue;
+                }
+                ctx.phase(
+                    "move",
+                    &format!(
+                        "Moving {}",
+                        if f == g.id {
+                            g.title.to_string()
+                        } else {
+                            format!("{} ({f})", g.title)
+                        }
+                    ),
+                );
+                let to = new_root.join(&f);
+                #[cfg(windows)]
+                {
+                    let mut cmd = procs::command("robocopy.exe", &ctx.path_env);
+                    cmd.arg(&from).arg(&to).args([
+                        "/E", "/MOVE", "/COPY:DAT", "/DCOPY:DAT", "/R:2", "/W:1", "/NP", "/NDL",
+                        "/NJH", "/NJS",
+                    ]);
+                    let out = procs::stream(cmd, |l| ctx.log(l))?;
+                    if out.code >= 8 || out.code < 0 {
+                        return Err(format!("Moving {} failed (robocopy {}). Nothing was deleted that wasn't copied; check the log.", g.title, out.code));
+                    }
+                    if from.exists() {
+                        let _ = std::fs::remove_dir_all(&from);
+                    }
+                }
+                #[cfg(target_os = "linux")]
+                move_tree(&from, &to).map_err(|e| {
+                    format!(
+                        "Moving {} failed: {e}. The original files were kept.",
+                        g.title
+                    )
+                })?;
             }
         }
         {
@@ -1627,6 +1800,12 @@ async fn get_prereqs(st: State<'_, Shared>) -> Result<Vec<prereqs::Prereq>, Stri
 fn install_prereq(app: AppHandle, id: String) -> Result<(), String> {
     let label = format!("Installing {id}");
     spawn_task(app, "setup", &label, move |ctx| {
+        #[cfg(target_os = "linux")]
+        {
+            return Err(prereqs::install_hint(&id));
+        }
+        #[cfg(windows)]
+        {
         if id == "zig" {
             ctx.phase("install", "Installing Zig 0.16.0");
             let script = prereqs::zig_install_script(&ctx.st.tools);
@@ -1652,12 +1831,19 @@ fn install_prereq(app: AppHandle, id: String) -> Result<(), String> {
             return Err(last_error(&out.tail, "The installer failed."));
         }
         Ok(Outcome::Done(format!("{pkg} installed.")))
+        }
     })
 }
 
-/// Personal artwork folder: %LOCALAPPDATA%\KaysanLauncher\backgrounds\<game>.
+/// Personal artwork folder: the platform's user data directory.
 fn local_art_dir(game: &str) -> PathBuf {
+    #[cfg(windows)]
     let local = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());
+    #[cfg(target_os = "linux")]
+    let local = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+        .unwrap_or_else(|| PathBuf::from("."));
     PathBuf::from(local).join("KaysanLauncher").join("backgrounds").join(game)
 }
 
@@ -1933,7 +2119,7 @@ mod status_tests {
         let production = base.join("ZenlessZoneZero Game");
         st.config.lock().unwrap().game(g.id).production_path = Some(production.display().to_string());
         assert!(slim_switch(&st, g, true).is_err(), "the folder is gone");
-        std::fs::create_dir_all(production.join(r"ZenlessZoneZero_Data\StreamingAssets\Blocks")).unwrap();
+        std::fs::create_dir_all(production.join("ZenlessZoneZero_Data/StreamingAssets/Blocks")).unwrap();
         std::fs::write(production.join("ZenlessZoneZero.exe"), b"").unwrap();
 
         // A slim folder can't be used while the setting is off, nor the setting turned off while one is in use.
